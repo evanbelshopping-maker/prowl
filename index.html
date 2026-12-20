@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1">
+<title>Prowl</title>
+<meta name="description" content="Real-world hide and seek. Runners hide, hunters close in with live location pings and a shrinking zone.">
+<meta name="theme-color" content="#0f1113">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Prowl">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="icon" href="icon-192.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;600;800;900&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="vendor/leaflet.css">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div id="map"></div>
+
+<!-- HOME -->
+<section id="home" class="screen" hidden>
+  <div class="home-in">
+    <svg class="radar" viewBox="0 0 400 400" aria-hidden="true">
+      <defs>
+        <radialGradient id="rg" cx="50%" cy="50%" r="50%"><stop offset="0" stop-color="#ffd400" stop-opacity=".18"/><stop offset="1" stop-color="#ffd400" stop-opacity="0"/></radialGradient>
+        <linearGradient id="sw" x1="0" x2="1"><stop offset="0" stop-color="#ffd400" stop-opacity="0"/><stop offset="1" stop-color="#ffd400" stop-opacity=".35"/></linearGradient>
+      </defs>
+      <circle cx="200" cy="200" r="190" fill="url(#rg)"/>
+      <g fill="none" stroke="#ffd400" stroke-opacity=".5">
+        <circle cx="200" cy="200" r="185" stroke-width="3"/>
+        <circle cx="200" cy="200" r="125" stroke-dasharray="8 8" stroke-width="2"/>
+        <circle cx="200" cy="200" r="65" stroke-opacity=".3"/>
+      </g>
+      <g stroke="#ffffff" stroke-opacity=".07"><path d="M20 200H380M200 20V380M70 70L330 330M330 70L70 330"/></g>
+      <path class="sweep" d="M200 200L200 15A185 185 0 0 1 360 108Z" fill="url(#sw)"/>
+      <circle cx="268" cy="132" r="11" fill="#2fc4ff" stroke="#0f1113" stroke-width="4"/>
+      <circle cx="268" cy="132" r="22" fill="none" stroke="#2fc4ff" stroke-dasharray="4 5" stroke-width="2"/>
+      <circle cx="132" cy="276" r="11" fill="#2fc4ff" stroke="#0f1113" stroke-width="4"/>
+      <circle cx="300" cy="262" r="10" fill="#ff4f2b" stroke="#0f1113" stroke-width="4"/>
+      <circle cx="122" cy="146" r="10" fill="#ff4f2b" stroke="#0f1113" stroke-width="4"/>
+      <circle cx="212" cy="300" r="10" fill="#ff4f2b" stroke="#0f1113" stroke-width="4"/>
+    </svg>
+    <h1>Prowl</h1>
+    <p class="lede">Hide and seek for the whole neighborhood. Runners hide, hunters close in, and every runner who gets caught joins the pack.</p>
+
+    <form id="f-home" class="card" autocomplete="off">
+      <label for="h-name">Your name</label>
+      <input id="h-name" maxlength="18" placeholder="What your crew calls you" autocomplete="nickname" enterkeyhint="done">
+      <button id="h-create" class="btn primary" type="button">Create a hunt</button>
+      <div class="or"><span>or join with a code</span></div>
+      <div class="row">
+        <input id="h-code" placeholder="ABCD-EFGH" maxlength="9" autocapitalize="characters" spellcheck="false" enterkeyhint="go">
+        <button id="h-join" class="btn" type="submit">Join</button>
+      </div>
+      <p id="h-err" class="err" hidden></p>
+    </form>
+
+    <details class="how card">
+      <summary>How to play</summary>
+      <ol>
+        <li><b>Make a hunt</b> and send the invite link. Friends open it, type a name, and they're in.</li>
+        <li><b>Pick sides</b> in the lobby. Tap a player to switch them between Hunter and Runner.</li>
+        <li><b>Head start.</b> Runners scatter while hunters wait.</li>
+        <li><b>Pings.</b> Every few minutes, every runner's location drops onto the hunters' map. Between pings, they're invisible.</li>
+        <li><b>The zone shrinks</b> at every ping. Step outside it and you're shown to the hunters live.</li>
+        <li><b>Tag someone?</b> Either of you taps the catch button. Hunters win when nobody's left running; runners win if anyone survives the clock.</li>
+      </ol>
+      <p class="fine">Keep the app open on screen during a hunt: phones pause web apps when the screen locks, and a locked phone misses its pings.</p>
+    </details>
+
+    <p class="fine install" id="h-install">On iPhone: tap Share, then <b>Add to Home Screen</b> to install Prowl like an app.</p>
+  </div>
+</section>
+
+<!-- CONNECTING -->
+<section id="wait" class="screen center" hidden>
+  <div class="spinner"></div>
+  <p id="w-msg">Finding your hunt…</p>
+  <button id="w-cancel" class="btn ghost">Back</button>
+</section>
+
+<!-- LOBBY -->
+<section id="lobby" class="sheet" hidden>
+  <div class="grab"></div>
+  <div class="code-row">
+    <div><small>Hunt code</small><b id="l-code"></b></div>
+    <div class="row">
+      <button id="l-copy" class="btn sm">Copy link</button>
+      <button id="l-share" class="btn sm primary">Invite</button>
+    </div>
+  </div>
+  <p class="net-line"><i class="dot"></i><span class="net">Connecting…</span></p>
+  <p id="l-locwarn" class="warn" hidden></p>
+  <p id="l-takeover" class="warn" hidden>The host looks offline. <button id="l-take" class="link">Take over as host</button></p>
+
+  <h3>Players <span id="l-count" class="mut"></span></h3>
+  <ul id="l-players" class="plist"></ul>
+  <div id="l-hosttools" class="row wrap">
+    <button id="l-shuffle" class="btn sm">Pick a random hunter</button>
+    <span class="fine">Tap a role to switch it.</span>
+  </div>
+
+  <h3>Rules</h3>
+  <div id="l-settings"></div>
+  <div class="zone-row">
+    <div><small>Zone center</small><span id="l-center"></span></div>
+    <button id="l-centerme" class="btn sm">Use my spot</button>
+  </div>
+
+  <p id="l-err" class="err" hidden></p>
+  <button id="l-start" class="btn primary big">Start the hunt</button>
+  <p id="l-wait" class="mut center-t">Waiting for the host to start…</p>
+  <button id="l-leave" class="btn ghost">Leave hunt</button>
+</section>
+
+<!-- GAME -->
+<section id="game" class="screen pass" hidden>
+  <header class="hud">
+    <div id="g-role" class="role"></div>
+    <div class="clocks">
+      <div><small id="g-phase">Hunt ends in</small><b id="g-time">--:--</b></div>
+      <div><small>Next ping</small><b id="g-ping">--:--</b></div>
+    </div>
+  </header>
+  <div id="g-alert" class="alert" hidden></div>
+  <div class="mapbtns">
+    <button id="g-me" class="fab" aria-label="Center on me"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/><circle cx="12" cy="12" r="8" fill="none"/></svg></button>
+    <button id="g-zone" class="fab" aria-label="Show zone"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none"/><circle cx="12" cy="12" r="5" fill="none" stroke-dasharray="2 2"/></svg></button>
+  </div>
+  <footer class="tray">
+    <div class="tally">
+      <span><b id="g-runners">0</b> running</span>
+      <span><b id="g-hunters">0</b> hunting</span>
+      <span id="g-zoneinfo" class="mut"></span>
+    </div>
+    <button id="g-catch" class="btn big"></button>
+    <details id="g-pl">
+      <summary>Players <span class="net-line"><i class="dot"></i><span class="net"></span></span></summary>
+      <ul id="g-players" class="plist"></ul>
+      <div class="row">
+        <button id="g-end" class="btn sm ghost">End hunt for everyone</button>
+        <button id="g-leave" class="btn sm ghost">Leave</button>
+      </div>
+    </details>
+  </footer>
+</section>
+
+<!-- OVER -->
+<section id="over" class="sheet" hidden>
+  <div class="grab"></div>
+  <h2 id="o-title"></h2>
+  <p id="o-sub" class="mut"></p>
+  <ul id="o-list" class="plist"></ul>
+  <p id="o-takeover" class="warn" hidden>The host looks offline. <button id="o-take" class="link">Take over as host</button></p>
+  <button id="o-again" class="btn primary big">New round, same crew</button>
+  <p id="o-wait" class="mut center-t">The host can start a new round.</p>
+  <button id="o-leave" class="btn ghost">Leave hunt</button>
+</section>
+
+<div id="modal" hidden>
+  <div class="mcard" role="dialog" aria-modal="true" aria-labelledby="m-title">
+    <h3 id="m-title"></h3>
+    <div id="m-body"></div>
+    <div id="m-act" class="row"></div>
+  </div>
+</div>
+<div id="toast" role="status" aria-live="polite"></div>
+
+<script src="vendor/leaflet.js"></script>
+<script src="vendor/mqtt.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
