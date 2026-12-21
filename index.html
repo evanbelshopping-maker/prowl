@@ -70,7 +70,7 @@
         <li><b>The zone shrinks</b> at every ping. Step outside it and you're shown to the hunters live.</li>
         <li><b>Tag someone?</b> Either of you taps the catch button. Hunters win when nobody's left running; runners win if anyone survives the clock.</li>
       </ol>
-      <p class="fine">Keep the app open on screen during a hunt: phones pause web apps when the screen locks, and a locked phone misses its pings.</p>
+      <p class="fine">Keep the app open on screen during a hunt: phones pause web apps when the screen locks, and a locked phone misses its pings. Tap <b>Pocket</b> to black out the screen and save battery while Prowl keeps running.</p>
     </details>
 
     <p class="fine install" id="h-install">On iPhone: tap Share, then <b>Add to Home Screen</b> to install Prowl like an app.</p>
@@ -96,6 +96,7 @@
   </div>
   <p class="net-line"><i class="dot"></i><span class="net">Connecting…</span></p>
   <p id="l-locwarn" class="warn" hidden></p>
+  <p class="tip"><b>Keep Prowl open during the hunt.</b> If you lock your phone, it stops sending your location and you miss pings. Tap <b>Pocket</b> in the game to black out the screen and put your phone away.</p>
   <p id="l-takeover" class="warn" hidden>The host looks offline. <button id="l-take" class="link">Take over as host</button></p>
 
   <h3>Players <span id="l-count" class="mut"></span></h3>
@@ -138,7 +139,10 @@
       <span><b id="g-hunters">0</b> hunting</span>
       <span id="g-zoneinfo" class="mut"></span>
     </div>
-    <button id="g-catch" class="btn big"></button>
+    <div class="acts">
+      <button id="g-catch" class="btn big"></button>
+      <button id="g-pocket" class="btn big pocketbtn" aria-label="Pocket mode: black out the screen">Pocket</button>
+    </div>
     <details id="g-pl">
       <summary>Players <span class="net-line"><i class="dot"></i><span class="net"></span></span></summary>
       <ul id="g-players" class="plist"></ul>
@@ -170,6 +174,14 @@
   </div>
 </div>
 <div id="toast" role="status" aria-live="polite"></div>
+<div id="pocket" hidden>
+  <div class="pk-in">
+    <b>Pocket mode</b>
+    <p>Prowl is still running and sending your location.<br>Don't press the side button.</p>
+    <p id="pk-ping"></p>
+    <p class="pk-hint">Double-tap to wake</p>
+  </div>
+</div>
 
 <script src="vendor/leaflet.js"></script>
 <script src="vendor/mqtt.min.js"></script>

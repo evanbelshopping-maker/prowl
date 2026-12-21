@@ -150,6 +150,7 @@ function addCatch(target, by, at, round) {
   if (target === S.me) {
     pubMe({ caught: { by, at, round } });
     if (recent) {
+      pocket(false);
       const who = by && S.players[by] ? S.players[by].name : 'a hunter';
       beep(330, .5);
       modal({
@@ -304,6 +305,27 @@ async function keepAwake(on) {
   } else if (!on && S.wake) { try { S.wake.release(); } catch {} S.wake = null; }
 }
 
+/* ---------- pocket mode ---------- */
+// A black screen that keeps the app (and its GPS) running, ignores pocket taps, and wakes on a double-tap.
+let pkTap = 0, pkMove = null;
+function pocket(on) {
+  if (!!S.pocket === on) return;
+  S.pocket = on;
+  $('#pocket').hidden = !on;
+  clearInterval(pkMove);
+  if (on) {
+    keepAwake(true); render();
+    // nudge the text now and then so nothing sits still on the screen
+    pkMove = setInterval(() => { $('.pk-in').style.transform = `translate(${Math.round(Math.random() * 60 - 30)}px,${Math.round(Math.random() * 120 - 60)}px)`; }, 20000);
+  }
+}
+for (const ev of ['click', 'touchstart', 'touchmove', 'contextmenu']) $('#pocket').addEventListener(ev, e => e.preventDefault(), { passive: false });
+$('#pocket').addEventListener('pointerdown', e => {
+  e.preventDefault();
+  const n = now();
+  if (n - pkTap < 450) { pkTap = 0; pocket(false); } else pkTap = n;
+});
+
 /* ---------- map ---------- */
 const map = L.map('map', { zoomControl: false, attributionControl: true }).setView([40.7128, -74.006], 3);
 if (TILES) L.tileLayer(TILES, { maxZoom: 20, subdomains: 'abcd', attribution: '\u00a9 OpenStreetMap contributors \u00a9 CARTO' }).addTo(map);
@@ -369,6 +391,7 @@ function draw() {
     setTimeout(() => { map.invalidateSize(); if (v === 'game' || v === 'over' || (v === 'lobby' && center())) fitZone(); }, 60);
     keepAwake(v === 'game');
   }
+  if (S.pocket && v !== 'game') pocket(false);
   if (v === 'home') drawHome();
   if (v === 'lobby') drawLobby();
   if (v === 'game') drawGame();
@@ -424,6 +447,7 @@ function drawGame() {
   const pingEl = $('#g-ping');
   pingEl.textContent = nextP < t.end ? fmt(nextP - n) : '\u2014';
   pingEl.classList.toggle('hot', nextP - n <= 30000 && nextP < t.end);
+  if (S.pocket) $('#pk-ping').textContent = nextP < t.end ? (pre ? 'Hunt starts in ' : 'Next ping in ') + fmt(nextP - n) : 'Hunt ends in ' + fmt(t.end - n);
 
   const runners = initialRunners();
   const left = runners.filter(id => !S.caught[id]).length;
@@ -655,6 +679,7 @@ $('#l-take').addEventListener('click', takeOver);
 $('#o-take').addEventListener('click', takeOver);
 $('#o-again').addEventListener('click', () => pubState({ phase: 'lobby', round: rid(6), caught: {}, startAt: null, winner: null, overAt: null }));
 $('#g-catch').addEventListener('click', catchFlow);
+$('#g-pocket').addEventListener('click', () => pocket(true));
 $('#g-me').addEventListener('click', () => { if (S.loc) map.setView([S.loc.lat, S.loc.lng], Math.max(map.getZoom(), 17)); else toast('Waiting for your location'); });
 $('#g-zone').addEventListener('click', fitZone);
 $('#modal').addEventListener('click', e => { if (e.target.id === 'modal') closeModal(); });
