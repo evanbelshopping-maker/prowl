@@ -183,3 +183,16 @@ body.offline .dot{background:var(--bad)}
 
 /* night look for the standard OpenStreetMap tiles */
 .leaflet-tile-pane{filter:invert(1) hue-rotate(180deg) brightness(.92) contrast(.88) saturate(.55)}
+
+/* squads */
+:root{--t0:#2fc4ff;--t1:#3ddc84;--t2:#b18cff;--t3:#ff7ad9}
+.modes .mode:last-child:nth-child(odd){grid-column:1/-1}
+.chips{display:flex;gap:6px;flex:none}
+.chip.sq{border-color:var(--tc);color:var(--tc)}
+.t0{--tc:var(--t0)}.t1{--tc:var(--t1)}.t2{--tc:var(--t2)}.t3{--tc:var(--t3)}
+.av.r.t0,.av.r.t1,.av.r.t2,.av.r.t3,.pin.r.t0,.pin.r.t1,.pin.r.t2,.pin.r.t3,.role.r.t0,.role.r.t1,.role.r.t2,.role.r.t3{background:var(--tc)}
+.pin.ping.r.t0,.pin.ping.r.t1,.pin.ping.r.t2,.pin.ping.r.t3{background:#0f1113;color:var(--tc);border-color:var(--tc)}
+.pin.me.r[class*=" t"]::after{border-color:var(--tc)}
+.sqs{display:flex;gap:6px;flex-wrap:wrap;width:100%}
+.sqp{font-size:13px;font-weight:800;border:2px solid var(--tc);color:var(--tc);border-radius:999px;padding:1px 9px}
+.pick small{display:inline;margin-left:auto;font-size:13px}

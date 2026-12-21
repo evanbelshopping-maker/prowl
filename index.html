@@ -17,7 +17,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;600;800;900&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="vendor/leaflet.css">
-<link rel="stylesheet" href="app.css?v=4">
+<link rel="stylesheet" href="app.css?v=5">
 </head>
 <body>
 <div id="map"></div>
@@ -68,7 +68,8 @@
         <li><b>Head start.</b> Runners scatter while hunters wait.</li>
         <li><b>Pings.</b> Every few minutes, every runner's location drops onto the hunters' map. Between pings, they're invisible.</li>
         <li><b>The zone shrinks</b> at every ping. Step outside it and you're shown to the hunters live.</li>
-        <li><b>Tag someone?</b> Either of you taps the catch button. Hunters win when nobody's left running; runners win if anyone survives the clock.</li>
+        <li><b>Squads mode</b> splits runners into colored teams. You only see your own squad; the squad with the most runners left at the end wins.</li>
+      <li><b>Tag someone?</b> Either of you taps the catch button. Hunters win when nobody's left running; runners win if anyone survives the clock.</li>
       </ol>
       <p class="fine">Keep the app open on screen during a hunt: phones pause web apps when the screen locks, and a locked phone misses its pings. Tap <b>Pocket</b> to black out the screen and save battery while Prowl keeps running.</p>
     </details>
@@ -101,8 +102,10 @@
 
   <h3>Players <span id="l-count" class="mut"></span></h3>
   <ul id="l-players" class="plist"></ul>
+  <p id="l-sqtip" class="fine" hidden>Squads: tap the colored squad button next to your name to switch squads.</p>
   <div id="l-hosttools" class="row wrap">
     <button id="l-shuffle" class="btn sm">Pick a random hunter</button>
+    <button id="l-even" class="btn sm" hidden>Even squads</button>
     <span class="fine">Tap a role to switch it.</span>
   </div>
 
@@ -138,6 +141,7 @@
       <span><b id="g-runners">0</b> running</span>
       <span><b id="g-hunters">0</b> hunting</span>
       <span id="g-zoneinfo" class="mut"></span>
+      <span id="g-squads" class="sqs" hidden></span>
     </div>
     <div class="acts">
       <button id="g-catch" class="btn big"></button>
@@ -185,6 +189,6 @@
 
 <script src="vendor/leaflet.js"></script>
 <script src="vendor/mqtt.min.js"></script>
-<script src="app.js?v=4"></script>
+<script src="app.js?v=5"></script>
 </body>
 </html>

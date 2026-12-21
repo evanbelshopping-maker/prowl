@@ -19,15 +19,18 @@ const MODES = {
   elim: { name: 'Elimination', desc: 'Caught runners are out and watch the rest.', convert: false },
   fog:  { name: 'Fog', desc: 'Pings show a 150 m area, not an exact spot.', convert: true, fog: 150 },
   duel: { name: 'Two-way', desc: 'Hunters get pinged to runners too.', convert: true, twoWay: true },
+  squads: { name: 'Squads', desc: 'Runners split into teams and only see their own squad. The squad with the most runners left wins.', convert: true, squads: true },
 };
+const SQUADS = ['Blue', 'Green', 'Purple', 'Pink'];
 const OPTS = [
   { k: 'head', label: 'Head start', vals: [1, 2, 3, 5, 10], unit: 'min' },
   { k: 'ping', label: 'Ping every', vals: [1, 2, 3, 5, 10], unit: 'min' },
   { k: 'dur',  label: 'Hunt length', vals: [15, 20, 30, 45, 60, 90], unit: 'min' },
   { k: 'r0',   label: 'Starting zone (radius)', vals: [200, 400, 700, 1000, 1500, 2500], unit: 'm' },
   { k: 'r1',   label: 'Final zone (radius)', vals: [50, 100, 150, 250, 400, 600], unit: 'm' },
+  { k: 'nsq',  label: 'Number of squads', vals: [2, 3, 4], unit: 'squads', only: 'squads' },
 ];
-const DEFAULTS = { mode: 'pack', head: 3, ping: 3, dur: 30, r0: 700, r1: 150, center: null };
+const DEFAULTS = { mode: 'pack', head: 3, ping: 3, dur: 30, r0: 700, r1: 150, nsq: 2, center: null };
 
 /* ---------- helpers ---------- */
 const $ = s => document.querySelector(s);
@@ -214,6 +217,21 @@ function roleOf(id) {
   return b;
 }
 const fresh = p => p && (p.id === S.me || now() - p.t < 90000);
+/* Squads: in the lobby, the newest choice wins (a player's own pick or the host's);
+   at the start the host freezes them into room.squad. */
+const nsq = () => S.room?.settings?.nsq || 2;
+function squadOf(id) {
+  const r = S.room; if (!r || !mode().squads) return null;
+  if (r.phase !== 'lobby' && r.squad) return r.squad[id] ?? null;
+  const a = r.teams?.[id], b = S.players[id]?.team;
+  const pick = a && b ? (a.at >= b.at ? a : b) : (a || b);
+  if (pick) return pick.n % nsq();
+  const rs = lobbyPlayers().filter(p => roleOf(p.id) === 'r');   // no pick yet: deal round-robin by join order
+  const i = rs.findIndex(p => p.id === id);
+  return (i < 0 ? 0 : i) % nsq();
+}
+const sqName = n => SQUADS[n] + ' squad';
+const tcls = id => { const n = roleOf(id) === 'r' || (S.room?.roles?.[id] === 'r') ? squadOf(id) : null; return n == null ? '' : ' t' + n; };
 function lobbyPlayers() {
   return Object.values(S.players).filter(p => !p.left && (p.id === S.me || now() - p.t < 120000))
     .sort((a, b) => (a.joined || 0) - (b.joined || 0));
@@ -244,7 +262,7 @@ function seen(p) {
   const my = roleOf(S.me), their = roleOf(p.id);
   if (!r || r.phase === 'lobby' || outcome() || my === 'x') return live && { kind: 'live', pos: live };
   if (their === 'x') return null;
-  if (my === their) return live && { kind: 'live', pos: live };
+  if (my === their) return my === 'r' && mode().squads && squadOf(p.id) !== squadOf(S.me) ? null : live && { kind: 'live', pos: live };
   if (n < T().hunt) return null;
   if (my === 'h' && live && outside(live)) return { kind: 'live', pos: live, out: true };
   if ((my === 'h') || (my === 'r' && mode().twoWay)) {
@@ -358,7 +376,7 @@ function drawPlayers() {
     const v = seen(p); if (!v) continue;
     keep.add(p.id);
     const role = roleOf(p.id);
-    const cls = ['pin', role, v.kind === 'me' ? 'me' : '', v.kind === 'ping' ? 'ping' : '', v.out ? 'out' : ''].join(' ');
+    const cls = ['pin', role, v.kind === 'me' ? 'me' : '', v.kind === 'ping' ? 'ping' : '', v.out ? 'out' : ''].join(' ') + (role === 'r' ? tcls(p.id) : '');
     const label = v.kind === 'me' ? 'You' : v.kind === 'ping' ? `${p.name} \u00b7 ${ago(v.age)}` : v.out ? `${p.name} \u00b7 outside zone` : p.name;
     const html = `<div class="${cls}">${esc(initials(p.name))}<span class="plabel">${esc(label)}</span></div>`;
     let m = S.mk[p.id];
@@ -406,7 +424,7 @@ function drawHome() {
 function playerRow(p, extra) {
   const role = roleOf(p.id);
   const tags = (p.id === S.me ? '<span class="tag">you</span>' : '') + (S.room?.host === p.id ? '<span class="tag">host</span>' : '');
-  return `<li><div class="av ${role}">${esc(initials(p.name))}</div><div class="pinfo"><b>${esc(p.name)}${tags}</b>${extra}</div></li>`;
+  return `<li><div class="av ${role}${role === 'r' ? tcls(p.id) : ''}">${esc(initials(p.name))}</div><div class="pinfo"><b>${esc(p.name)}${tags}</b>${extra}</div></li>`;
 }
 function drawLobby() {
   const r = S.room, host = isHost(), ps = lobbyPlayers();
@@ -418,16 +436,22 @@ function drawLobby() {
   $('#l-players').innerHTML = ps.map(p => {
     const role = roleOf(p.id);
     const status = p.loc ? `<span>Location on${p.loc.acc ? ' \u00b7 \u00b1' + p.loc.acc + ' m' : ''}</span>` : '<span class="bad">No location yet</span>';
-    const chip = `<button class="chip ${role}" data-role="${esc(p.id)}" ${host ? '' : 'disabled'} aria-label="Role for ${esc(p.name)}">${role === 'h' ? 'Hunter' : 'Runner'}</button>`;
-    return playerRow(p, status).replace('</li>', chip + '</li>');
+    let chip = `<button class="chip ${role}" data-role="${esc(p.id)}" ${host ? '' : 'disabled'} aria-label="Role for ${esc(p.name)}">${role === 'h' ? 'Hunter' : 'Runner'}</button>`;
+    if (role === 'r' && mode().squads) {
+      const n = squadOf(p.id);
+      chip = `<button class="chip sq t${n}" data-team="${esc(p.id)}" ${host || p.id === S.me ? '' : 'disabled'} aria-label="Squad for ${esc(p.name)}">${SQUADS[n]}</button>` + chip;
+    }
+    return playerRow(p, status).replace('</li>', `<div class="chips">${chip}</div></li>`);
   }).join('');
   $('#l-hosttools').hidden = !host;
+  $('#l-even').hidden = !mode().squads;
+  $('#l-sqtip').hidden = !mode().squads;
   const s = r.settings;
   const dis = host ? '' : 'disabled';
   const modeHtml = `<div class="setting"><small>Game mode</small><div class="modes">${Object.entries(MODES).map(([k, m]) =>
     `<button class="mode ${s.mode === k ? 'on' : ''}" data-set="mode" data-val="${k}" ${dis}><b>${m.name}</b><span>${m.desc}</span></button>`).join('')}</div></div>`;
-  const optHtml = OPTS.map(o => `<div class="setting"><small>${o.label}</small><div class="opts">${o.vals.map(x =>
-    `<button class="opt ${s[o.k] === x ? 'on' : ''}" data-set="${o.k}" data-val="${x}" ${dis}>${o.unit === 'm' ? mLabel(x) : x + ' ' + o.unit}</button>`).join('')}</div></div>`).join('');
+  const optHtml = OPTS.filter(o => !o.only || o.only === s.mode).map(o => `<div class="setting"><small>${o.label}</small><div class="opts">${o.vals.map(x =>
+    `<button class="opt ${(s[o.k] ?? DEFAULTS[o.k]) === x ? 'on' : ''}" data-set="${o.k}" data-val="${x}" ${dis}>${o.unit === 'm' ? mLabel(x) : x + ' ' + o.unit}</button>`).join('')}</div></div>`).join('');
   const html = modeHtml + optHtml;
   if ($('#l-settings')._h !== html) { $('#l-settings').innerHTML = html; $('#l-settings')._h = html; }
   $('#l-center').textContent = s.center ? (host ? 'Set. Tap the map to move it.' : 'Set by the host') : (host ? 'Your location at start, or tap the map' : 'The host\u2019s location at start');
@@ -439,8 +463,9 @@ function drawLobby() {
 function drawGame() {
   const r = S.room, n = now(), t = T(), my = roleOf(S.me), M = mode();
   const roleEl = $('#g-role');
-  roleEl.className = 'role ' + my;
-  roleEl.innerHTML = `<small>You are</small>${my === 'h' ? 'Hunter' : my === 'r' ? 'Runner' : 'Out'}`;
+  const mySq = my === 'r' ? squadOf(S.me) : null;
+  roleEl.className = 'role ' + my + (mySq != null ? ' t' + mySq : '');
+  roleEl.innerHTML = `<small>${mySq != null ? esc(sqName(mySq)) : 'You are'}</small>${my === 'h' ? 'Hunter' : my === 'r' ? 'Runner' : 'Out'}`;
   const pre = n < t.hunt;
   $('#g-phase').textContent = pre ? (my === 'h' ? 'Released in' : 'Head start') : 'Hunt ends in';
   $('#g-time').textContent = fmt((pre ? t.hunt : t.end) - n);
@@ -454,6 +479,9 @@ function drawGame() {
   const left = runners.filter(id => !S.caught[id]).length;
   const hunters = gamePlayers().filter(p => roleOf(p.id) === 'h').length;
   $('#g-runners').textContent = left; $('#g-hunters').textContent = hunters;
+  const sqEl = $('#g-squads');
+  sqEl.hidden = !M.squads;
+  if (M.squads) sqEl.innerHTML = squadStandings().map(q => `<span class="sqp t${q.n}">${SQUADS[q.n]} ${q.left}</span>`).join('');
   $('#g-zoneinfo').textContent = 'Zone ' + mLabel(radiusAt(n)) + (nextRadius(n) < radiusAt(n) - 1 ? ' \u2192 ' + mLabel(nextRadius(n)) : '');
 
   // alerts
@@ -473,17 +501,28 @@ function drawGame() {
   btn.textContent = my === 'h' ? 'I caught someone' : 'I got caught';
 
   $('#g-end').hidden = !isHost();
-  const list = gamePlayers().sort((a, b) => roleOf(a.id).localeCompare(roleOf(b.id)));
+  const list = gamePlayers().sort((a, b) => roleOf(a.id).localeCompare(roleOf(b.id)) || (squadOf(a.id) ?? 9) - (squadOf(b.id) ?? 9));
   const html = list.map(p => {
     const role = roleOf(p.id), c = S.caught[p.id];
     let st;
     if (c) st = `Caught by ${esc(nameOf(c.by))} at ${fmt(c.at - t.hunt)}`;
-    else if (role === 'r') st = p.pr === r.round && p.pt ? `Last ping ${ago(n - p.pt)}` : 'Not pinged yet';
+    else if (role === 'r') st = (M.squads ? esc(sqName(squadOf(p.id))) + ' \u00b7 ' : '') + (p.pr === r.round && p.pt ? `Last ping ${ago(n - p.pt)}` : 'Not pinged yet');
     else st = `${((S.players[p.id]?.claims) || []).filter(x => x.round === r.round).length} catches`;
     if (!fresh(p)) st += ' \u00b7 <span class="bad">offline</span>';
     return playerRow(p, `<span>${st}</span>`);
   }).join('');
   if ($('#g-players')._h !== html) { $('#g-players').innerHTML = html; $('#g-players')._h = html; }
+}
+function squadStandings() {
+  const out = [];
+  for (let n = 0; n < nsq(); n++) {
+    const ids = initialRunners().filter(id => squadOf(id) === n);
+    if (!ids.length) continue;
+    const left = ids.filter(id => !S.caught[id]).length;
+    const last = Math.max(0, ...ids.map(id => S.caught[id]?.at || 0));   // tie-break: who held on longest
+    out.push({ n, ids, left, last });
+  }
+  return out.sort((a, b) => b.left - a.left || b.last - a.last);
 }
 function drawOver() {
   const r = S.room, o = outcome(), t = T();
@@ -491,14 +530,25 @@ function drawOver() {
   $('#o-title').textContent = o.winner === 'h' ? 'The hunters win' : o.winner === 'r' ? 'The runners win' : 'Hunt ended';
   $('#o-sub').textContent = o.winner === 'h' ? `Every runner was caught, ${fmt(o.at - t.hunt)} into the hunt.`
     : o.winner === 'r' ? `${safe.length} runner${safe.length === 1 ? '' : 's'} made it to the end.` : 'The host ended the hunt early.';
+  if (mode().squads && o.winner !== 'none') {
+    const st = squadStandings(), top = st[0];
+    if (top) {
+      const tied = st.filter(q => q.left === top.left && q.left > 0);
+      if (o.winner === 'r') {
+        $('#o-title').textContent = tied.length > 1 ? 'Tie: ' + tied.map(q => SQUADS[q.n]).join(' and ') : sqName(top.n) + ' wins';
+        $('#o-sub').textContent = `${top.left} runner${top.left === 1 ? '' : 's'} left standing${tied.length > 1 ? ' on each squad' : ''}. ` + st.map(q => `${SQUADS[q.n]}: ${q.left} of ${q.ids.length}`).join(' \u00b7 ');
+      } else $('#o-sub').textContent += ` ${sqName(top.n)} held out the longest.`;
+    }
+  }
   const byCatches = {};
   for (const [id, c] of Object.entries(S.caught)) if (c.by && c.by !== id) byCatches[c.by] = (byCatches[c.by] || 0) + 1;
   const rows = runners.map(id => {
     const p = S.players[id] || { id, name: 'Player' }, c = S.caught[id];
-    return { p, sort: c ? c.at : 9e15, st: c ? `Runner \u00b7 lasted ${fmt(c.at - t.hunt)}${c.by && c.by !== id ? ', caught by ' + esc(nameOf(c.by)) : ''}` : 'Runner \u00b7 never caught' };
+    const sq = mode().squads ? sqName(squadOf(id)) + ' \u00b7 ' : '';
+    return { p, sort: c ? c.at : 9e15, st: c ? `${sq}Runner \u00b7 lasted ${fmt(c.at - t.hunt)}${c.by && c.by !== id ? ', caught by ' + esc(nameOf(c.by)) : ''}` : `${sq}Runner \u00b7 never caught` };
   }).sort((a, b) => b.sort - a.sort);
   const hs = Object.keys(r.roles || {}).filter(id => r.roles[id] === 'h').map(id => ({ p: S.players[id] || { id, name: 'Player' }, st: `Hunter \u00b7 ${byCatches[id] || 0} catch${byCatches[id] === 1 ? '' : 'es'}` }));
-  const html = [...rows, ...hs].map(x => `<li><div class="av ${r.roles[x.p.id]}">${esc(initials(x.p.name))}</div><div class="pinfo"><b>${esc(x.p.name)}</b><span>${x.st}</span></div></li>`).join('');
+  const html = [...rows, ...hs].map(x => `<li><div class="av ${r.roles[x.p.id]}${r.roles[x.p.id] === 'r' ? tcls(x.p.id) : ''}">${esc(initials(x.p.name))}</div><div class="pinfo"><b>${esc(x.p.name)}</b><span>${x.st}</span></div></li>`).join('');
   if ($('#o-list')._h !== html) { $('#o-list').innerHTML = html; $('#o-list')._h = html; }
   const hostRec = S.players[r.host];
   $('#o-again').hidden = !isHost(); $('#o-wait').hidden = isHost();
@@ -590,10 +640,15 @@ function startHunt() {
   if (ps.length < 2) return fail('You need at least 2 players. Send your crew the invite link.');
   if (!hs) return fail('Pick at least one hunter: tap a player\u2019s role to switch it.');
   if (!rs) return fail('Somebody has to run. Tap a hunter to make them a runner.');
+  let squad = null;
+  if (mode().squads) {
+    squad = {}; for (const p of ps) if (roles[p.id] === 'r') squad[p.id] = squadOf(p.id);
+    if (new Set(Object.values(squad)).size < 2) return fail('Squads needs runners on at least 2 squads. Tap a runner\u2019s squad to switch it, or tap Even squads.');
+  }
   const c = S.room.settings.center || (S.loc ? [+S.loc.lat.toFixed(6), +S.loc.lng.toFixed(6)] : null);
   if (!c) return fail('Prowl needs your location (or tap the map) to place the zone.');
   err.hidden = true; err.dataset.sticky = '';
-  pubState({ phase: 'live', roles, caught: {}, startAt: now(), settings: { ...S.room.settings, center: c } });
+  pubState({ phase: 'live', roles, squad, caught: {}, startAt: now(), settings: { ...S.room.settings, center: c } });
 }
 function catchFlow() {
   const my = roleOf(S.me), r = S.room;
@@ -602,7 +657,7 @@ function catchFlow() {
     if (!targets.length) return toast('No runners left to catch');
     modal({
       title: 'Who did you catch?',
-      body: `<p>Only mark a catch once you\u2019ve actually tagged them.</p><div class="pick">${targets.map(id => `<label><input type="radio" name="pk" value="${esc(id)}"><span class="av r">${esc(initials(nameOf(id)))}</span>${esc(nameOf(id))}</label>`).join('')}</div>`,
+      body: `<p>Only mark a catch once you\u2019ve actually tagged them.</p><div class="pick">${targets.map(id => `<label><input type="radio" name="pk" value="${esc(id)}"><span class="av r${tcls(id)}">${esc(initials(nameOf(id)))}</span>${esc(nameOf(id))}${mode().squads ? ' <small>' + esc(SQUADS[squadOf(id)]) + '</small>' : ''}</label>`).join('')}</div>`,
       actions: [{ label: 'Cancel', cls: 'btn' }, { label: 'Confirm catch', cls: 'btn hunt', run: () => {
         const sel = document.querySelector('input[name=pk]:checked'); if (!sel) { toast('Pick a runner first'); return false; }
         reportCatch(sel.value, S.me);
@@ -671,7 +726,20 @@ $('#l-shuffle').addEventListener('click', () => {
   pubState({ roles }); toast(`${nameOf(pick)} is the hunter`);
 });
 $('#l-centerme').addEventListener('click', () => { if (!S.loc) return toast('Waiting for your location'); setSetting('center', [+S.loc.lat.toFixed(6), +S.loc.lng.toFixed(6)]); });
-$('#l-players').addEventListener('click', e => { const b = e.target.closest('[data-role]'); if (b) setRole(b.dataset.role); });
+$('#l-players').addEventListener('click', e => {
+  const t = e.target.closest('[data-team]');
+  if (t && !t.disabled) {
+    const id = t.dataset.team, team = { n: (squadOf(id) + 1) % nsq(), at: now() };
+    if (isHost()) pubState({ teams: { ...(S.room.teams || {}), [id]: team } }); else { pubMe({ team }); render(); }
+    return;
+  }
+  const b = e.target.closest('[data-role]'); if (b) setRole(b.dataset.role);
+});
+$('#l-even').addEventListener('click', () => {
+  const rs = lobbyPlayers().filter(p => roleOf(p.id) === 'r').sort(() => Math.random() - .5);
+  const teams = {}, at = now(); rs.forEach((p, i) => { teams[p.id] = { n: i % nsq(), at }; });
+  pubState({ teams }); toast('Runners split into ' + nsq() + ' squads');
+});
 $('#l-settings').addEventListener('click', e => {
   const b = e.target.closest('[data-set]'); if (!b || b.disabled) return;
   setSetting(b.dataset.set, b.dataset.set === 'mode' ? b.dataset.val : +b.dataset.val);
