@@ -10,7 +10,8 @@
 const qs = new URLSearchParams(location.search);
 const BROKERS = (qs.get('broker') || 'wss://broker.emqx.io:8084/mqtt,wss://broker.hivemq.com:8884/mqtt').split(',');
 const MIN = qs.has('fast') ? 6000 : 60000;          // ?fast makes a "minute" 6 s, for testing
-const TILES = qs.has('notiles') ? null : 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png';
+// OpenStreetMap's own tiles: free, no API key. CSS turns them into a night map.
+const TILES = qs.has('notiles') ? null : 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
 const ALPHA = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 
 const MODES = {
@@ -328,7 +329,7 @@ $('#pocket').addEventListener('pointerdown', e => {
 
 /* ---------- map ---------- */
 const map = L.map('map', { zoomControl: false, attributionControl: true }).setView([40.7128, -74.006], 3);
-if (TILES) L.tileLayer(TILES, { maxZoom: 20, subdomains: 'abcd', attribution: '\u00a9 OpenStreetMap contributors \u00a9 CARTO' }).addTo(map);
+if (TILES) L.tileLayer(TILES, { maxZoom: 19, attribution: '\u00a9 <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' }).addTo(map);
 const zoneMask = L.polygon([], { stroke: false, fillColor: '#000', fillOpacity: .42, interactive: false }).addTo(map);
 const zoneNow = L.circle([0, 0], { radius: 1, color: '#ffd400', weight: 3, fill: false, interactive: false });
 const zoneNext = L.circle([0, 0], { radius: 1, color: '#ffd400', weight: 2, dashArray: '6 8', opacity: .7, fill: false, interactive: false });

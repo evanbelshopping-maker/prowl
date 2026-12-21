@@ -180,3 +180,6 @@ body.offline .dot{background:var(--bad)}
 .pk-in p{margin:8px 0;font-size:15px}
 #pk-ping{font-size:28px;font-weight:900;color:#6a6a6a;font-variant-numeric:tabular-nums}
 .pk-hint{color:#444;font-size:13px;margin-top:22px!important}
+
+/* night look for the standard OpenStreetMap tiles */
+.leaflet-tile-pane{filter:invert(1) hue-rotate(180deg) brightness(.92) contrast(.88) saturate(.55)}
