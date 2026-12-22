@@ -17,7 +17,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;600;800;900&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="vendor/leaflet.css">
-<link rel="stylesheet" href="app.css?v=5">
+<link rel="stylesheet" href="app.css?v=6">
 </head>
 <body>
 <div id="map"></div>
@@ -67,7 +67,7 @@
         <li><b>Pick sides</b> in the lobby. Tap a player to switch them between Hunter and Runner.</li>
         <li><b>Head start.</b> Runners scatter while hunters wait.</li>
         <li><b>Pings.</b> Every few minutes, every runner's location drops onto the hunters' map. Between pings, they're invisible.</li>
-        <li><b>The zone shrinks</b> at every ping. Step outside it and you're shown to the hunters live.</li>
+        <li><b>The zone shrinks</b> at every ping. It can be a circle, a square, or a border you draw around your streets. Step outside it and you're shown to the hunters live.</li>
         <li><b>Squads mode</b> splits runners into colored teams. You only see your own squad; the squad with the most runners left at the end wins.</li>
       <li><b>Tag someone?</b> Either of you taps the catch button. Hunters win when nobody's left running; runners win if anyone survives the clock.</li>
       </ol>
@@ -112,14 +112,30 @@
   <h3>Rules</h3>
   <div id="l-settings"></div>
   <div class="zone-row">
-    <div><small>Zone center</small><span id="l-center"></span></div>
+    <div><small id="l-zlabel">Zone center</small><span id="l-center"></span></div>
     <button id="l-centerme" class="btn sm">Use my spot</button>
+    <button id="l-editzone" class="btn sm" hidden>Draw border</button>
   </div>
 
   <p id="l-err" class="err" hidden></p>
   <button id="l-start" class="btn primary big">Start the hunt</button>
   <p id="l-wait" class="mut center-t">Waiting for the host to start…</p>
   <button id="l-leave" class="btn ghost">Leave hunt</button>
+</section>
+
+<!-- BORDER EDITOR -->
+<section id="edit" class="screen pass" hidden>
+  <div class="edit-top">
+    <b id="e-title">Draw your border</b>
+    <p id="e-hint"></p>
+  </div>
+  <div class="edit-bar">
+    <button id="e-undo" class="btn sm">Undo</button>
+    <button id="e-clear" class="btn sm">Clear</button>
+    <span class="grow"></span>
+    <button id="e-cancel" class="btn sm">Cancel</button>
+    <button id="e-save" class="btn sm primary">Save</button>
+  </div>
 </section>
 
 <!-- GAME -->
@@ -189,6 +205,6 @@
 
 <script src="vendor/leaflet.js"></script>
 <script src="vendor/mqtt.min.js"></script>
-<script src="app.js?v=5"></script>
+<script src="app.js?v=6"></script>
 </body>
 </html>

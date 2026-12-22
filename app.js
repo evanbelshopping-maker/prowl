@@ -26,11 +26,14 @@ const OPTS = [
   { k: 'head', label: 'Head start', vals: [1, 2, 3, 5, 10], unit: 'min' },
   { k: 'ping', label: 'Ping every', vals: [1, 2, 3, 5, 10], unit: 'min' },
   { k: 'dur',  label: 'Hunt length', vals: [15, 20, 30, 45, 60, 90], unit: 'min' },
-  { k: 'r0',   label: 'Starting zone (radius)', vals: [200, 400, 700, 1000, 1500, 2500], unit: 'm' },
-  { k: 'r1',   label: 'Final zone (radius)', vals: [50, 100, 150, 250, 400, 600], unit: 'm' },
+  { k: 'r0',   label: 'Starting zone (radius)', vals: [200, 400, 700, 1000, 1500, 2500], unit: 'm', shapes: ['circle'] },
+  { k: 'r1',   label: 'Final zone (radius)', vals: [50, 100, 150, 250, 400, 600], unit: 'm', shapes: ['circle'] },
   { k: 'nsq',  label: 'Number of squads', vals: [2, 3, 4], unit: 'squads', only: 'squads' },
+  { k: 'sq',   label: 'Square size (each side)', vals: [200, 400, 600, 1000, 1500, 2500], unit: 'm', shapes: ['square'] },
+  { k: 'fin',  label: 'Final zone size', vals: [1, .75, .5, .33, .2], shapes: ['square', 'draw'], lab: x => x === 1 ? 'No shrink' : Math.round(x * 100) + '%' },
 ];
-const DEFAULTS = { mode: 'pack', head: 3, ping: 3, dur: 30, r0: 700, r1: 150, nsq: 2, center: null };
+const SHAPES = [['circle', 'Circle'], ['square', 'Square'], ['draw', 'Draw your own']];
+const DEFAULTS = { mode: 'pack', head: 3, ping: 3, dur: 30, r0: 700, r1: 150, nsq: 2, shape: 'circle', poly: null, sq: 600, fin: .5, center: null };
 
 /* ---------- helpers ---------- */
 const $ = s => document.querySelector(s);
@@ -208,6 +211,46 @@ function nextRadius(n) {
   const k = n < t.hunt ? 0 : Math.min(t.steps, pingIdx(n) + 1);
   return s.r0 - (s.r0 - Math.min(s.r1, s.r0)) * (k / t.steps);
 }
+/* Square and drawn zones shrink toward their middle, keeping their shape. */
+function scaleAt(n) {
+  const s = S.room.settings, t = T();
+  if (S.room.phase === 'lobby' || n < t.hunt) return 1;
+  return 1 - (1 - (s.fin ?? .5)) * (Math.min(t.steps, pingIdx(n)) / t.steps);
+}
+function nextScale(n) {
+  const s = S.room.settings, t = T();
+  if (S.room.phase === 'lobby') return s.fin ?? .5;
+  const k = n < t.hunt ? 0 : Math.min(t.steps, pingIdx(n) + 1);
+  return 1 - (1 - (s.fin ?? .5)) * (k / t.steps);
+}
+function centroid(pts) {
+  let a = 0, x = 0, y = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const [y1, x1] = pts[i], [y2, x2] = pts[(i + 1) % pts.length], f = x1 * y2 - x2 * y1;
+    a += f; x += (x1 + x2) * f; y += (y1 + y2) * f;
+  }
+  if (Math.abs(a) < 1e-14) return [pts.reduce((t, p) => t + p[0], 0) / pts.length, pts.reduce((t, p) => t + p[1], 0) / pts.length];
+  return [y / (3 * a), x / (3 * a)];
+}
+function inPoly(p, pts) {
+  let inside = false;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    const [yi, xi] = pts[i], [yj, xj] = pts[j];
+    if ((yi > p[0]) !== (yj > p[0]) && p[1] < (xj - xi) * (p[0] - yi) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}
+function squarePts(c, side) {
+  const h = side / 2, dy = h / 111320, dx = h / (111320 * Math.cos(c[0] * Math.PI / 180));
+  return [[c[0] + dy, c[1] - dx], [c[0] + dy, c[1] + dx], [c[0] - dy, c[1] + dx], [c[0] - dy, c[1] - dx]].map(p => [+p[0].toFixed(6), +p[1].toFixed(6)]);
+}
+const isPoly = () => { const s = S.room?.settings; return !!s && !!s.shape && s.shape !== 'circle' && (s.poly?.length || 0) >= 3; };
+function polyAt(f) { const pts = S.room.settings.poly, c = centroid(pts); return pts.map(p => [c[0] + (p[0] - c[0]) * f, c[1] + (p[1] - c[1]) * f]); }
+function polySize(pts) {
+  const la = pts.map(p => p[0]), ln = pts.map(p => p[1]), mid = (Math.max(...la) + Math.min(...la)) / 2;
+  const h = (Math.max(...la) - Math.min(...la)) * 111320, w = (Math.max(...ln) - Math.min(...ln)) * 111320 * Math.cos(mid * Math.PI / 180);
+  return `about ${mLabel(w)} \u00d7 ${mLabel(h)}`;
+}
 function roleOf(id) {
   const r = S.room; if (!r) return 'r';
   const b = r.roles?.[id];
@@ -251,8 +294,11 @@ function outcome() {
   if (now() >= T().end) return { winner: 'r', at: T().end };
   return null;
 }
-const center = () => S.room?.settings?.center || (S.loc ? [S.loc.lat, S.loc.lng] : null);
-const outside = pos => { const c = center(); return !!c && dist(pos, c) > radiusAt(now()); };
+const center = () => isPoly() ? centroid(S.room.settings.poly) : (S.room?.settings?.center || (S.loc ? [S.loc.lat, S.loc.lng] : null));
+const outside = pos => {
+  if (isPoly()) return !inPoly(pos, polyAt(scaleAt(now())));
+  const c = center(); return !!c && dist(pos, c) > radiusAt(now());
+};
 
 /* What can I see of player p right now? */
 function seen(p) {
@@ -281,6 +327,7 @@ function startLocation() {
     S.locErr = null;
     const moved = !prev || dist([prev.lat, prev.lng], [S.loc.lat, S.loc.lng]) > 6;
     if ((moved && now() - S.lastPub > 2500) || now() - S.lastPub > 10000) pubMe({});
+    else if (moved && !S.locT) S.locT = setTimeout(() => { S.locT = null; pubMe({}); }, Math.max(200, 2600 - (now() - S.lastPub)));   // send the move as soon as allowed
     if (S.mapFit == null && S.view === 'lobby' && !S.room?.settings?.center) { map.setView([S.loc.lat, S.loc.lng], 16); S.mapFit = 'me'; }
     render();
   }, err => {
@@ -351,10 +398,47 @@ if (TILES) L.tileLayer(TILES, { maxZoom: 19, attribution: '\u00a9 <a href="https
 const zoneMask = L.polygon([], { stroke: false, fillColor: '#000', fillOpacity: .42, interactive: false }).addTo(map);
 const zoneNow = L.circle([0, 0], { radius: 1, color: '#ffd400', weight: 3, fill: false, interactive: false });
 const zoneNext = L.circle([0, 0], { radius: 1, color: '#ffd400', weight: 2, dashArray: '6 8', opacity: .7, fill: false, interactive: false });
+const zonePolyNow = L.polygon([], { color: '#ffd400', weight: 3, fill: false, interactive: false });
+const zonePolyNext = L.polygon([], { color: '#ffd400', weight: 2, dashArray: '6 8', opacity: .7, fill: false, interactive: false });
 const fogs = {};
 map.on('click', e => {
-  if (S.view === 'lobby' && isHost()) { setSetting('center', [+e.latlng.lat.toFixed(6), +e.latlng.lng.toFixed(6)]); }
+  const pt = [+e.latlng.lat.toFixed(6), +e.latlng.lng.toFixed(6)];
+  if (S.view === 'edit') { if (S.editShape === 'draw') { S.draft.push(pt); render(); } return; }
+  if (S.view === 'lobby' && isHost()) { if (isPoly()) toast('Tap Edit border to change the zone'); else setSetting('center', pt); }
 });
+
+/* border editor: full-screen map, tap to drop corners, drag corners to move them */
+const edLine = L.polygon([], { color: '#ffd400', weight: 3, dashArray: '6 6', fillColor: '#ffd400', fillOpacity: .08, interactive: false });
+let edMk = [];
+function openEditor(shape, pts) {
+  S.editing = true; S.editShape = shape; S.draft = (pts || []).map(p => [...p]);
+  render();
+  setTimeout(() => {
+    map.invalidateSize();
+    if (S.draft.length >= 2) map.fitBounds(L.latLngBounds(S.draft).pad(.3));
+    else { const c = S.loc ? [S.loc.lat, S.loc.lng] : center(); if (c) map.setView(c, Math.max(map.getZoom(), 16)); }
+  }, 80);
+}
+function closeEditor() { S.editing = false; edLine.remove(); edMk.forEach(m => m.remove()); edMk = []; render(); }
+function drawEdit() {
+  const d = S.draft, draw = S.editShape === 'draw';
+  edLine.setLatLngs(d).addTo(map);
+  if (edMk.length !== d.length) {
+    edMk.forEach(m => m.remove());
+    edMk = d.map((p, i) => {
+      const m = L.marker(p, { draggable: true, keyboard: false, icon: L.divIcon({ className: 'vtx', html: '<i></i>', iconSize: [30, 30], iconAnchor: [15, 15] }) }).addTo(map);
+      m.on('drag', e => { const ll = e.target.getLatLng(); S.draft[i] = [+ll.lat.toFixed(6), +ll.lng.toFixed(6)]; edLine.setLatLngs(S.draft); });
+      return m;
+    });
+  } else edMk.forEach((m, i) => m.setLatLng(d[i]));
+  $('#e-title').textContent = draw ? 'Draw your border' : 'Adjust your square';
+  $('#e-hint').textContent = draw
+    ? (d.length < 3 ? `Tap the map to drop corners around your play area (${d.length} so far, need at least 3).` : `${d.length} corners. Tap to add more, or drag any corner to move it.`)
+    : 'Drag the corners to line the border up with streets, fences or paths.';
+  $('#e-undo').hidden = !draw; $('#e-clear').hidden = !draw;
+  $('#e-undo').disabled = !d.length; $('#e-clear').disabled = !d.length;
+  $('#e-save').disabled = d.length < 3;
+}
 function circlePts(c, r) {
   const pts = [], k = 111320, cos = Math.cos(c[0] * Math.PI / 180);
   for (let i = 0; i < 72; i++) { const a = i / 72 * 2 * Math.PI; pts.push([c[0] + r * Math.cos(a) / k, c[1] + r * Math.sin(a) / (k * cos)]); }
@@ -362,14 +446,24 @@ function circlePts(c, r) {
 }
 function drawZone() {
   const r = S.room, c = r && center();
-  if (!c || S.view === 'home' || S.view === 'wait') { zoneMask.setLatLngs([]); zoneNow.remove(); zoneNext.remove(); return; }
-  const n = now(), rad = radiusAt(n), nx = r.phase === 'lobby' ? Math.min(r.settings.r1, r.settings.r0) : nextRadius(n);
-  zoneMask.setLatLngs([[[85, -180], [85, 180], [-85, 180], [-85, -180]], circlePts(c, rad)]);
+  if (!c || S.view === 'home' || S.view === 'wait' || S.view === 'edit') { zoneMask.setLatLngs([]); zoneNow.remove(); zoneNext.remove(); zonePolyNow.remove(); zonePolyNext.remove(); return; }
+  const world = [[85, -180], [85, 180], [-85, 180], [-85, -180]], n = now();
+  if (isPoly()) {
+    zoneNow.remove(); zoneNext.remove();
+    const f = scaleAt(n), nf = nextScale(n), cur = polyAt(f);
+    zoneMask.setLatLngs([world, cur]);
+    zonePolyNow.setLatLngs(cur).addTo(map);
+    if (nf < f - .001 && !outcome()) zonePolyNext.setLatLngs(polyAt(nf)).addTo(map); else zonePolyNext.remove();
+    return;
+  }
+  zonePolyNow.remove(); zonePolyNext.remove();
+  const rad = radiusAt(n), nx = r.phase === 'lobby' ? Math.min(r.settings.r1, r.settings.r0) : nextRadius(n);
+  zoneMask.setLatLngs([world, circlePts(c, rad)]);
   zoneNow.setLatLng(c).setRadius(rad).addTo(map);
   if (nx < rad - 1 && !outcome()) zoneNext.setLatLng(c).setRadius(nx).addTo(map); else zoneNext.remove();
 }
 function drawPlayers() {
-  const show = S.view === 'lobby' || S.view === 'game' || S.view === 'over';
+  const show = S.view === 'lobby' || S.view === 'edit' || S.view === 'game' || S.view === 'over';
   const list = show ? (S.room?.phase === 'lobby' ? lobbyPlayers() : gamePlayers()) : [];
   const keep = new Set();
   for (const p of list) {
@@ -390,6 +484,8 @@ function drawPlayers() {
 }
 function fitZone() {
   const c = center(); if (!c || !S.room) return;
+  const pad = { paddingTopLeft: [10, 90], paddingBottomRight: [10, S.view === 'game' ? 200 : 40] };
+  if (isPoly()) return map.fitBounds(L.latLngBounds(polyAt(scaleAt(now()))).pad(.1), pad);
   map.fitBounds(L.latLng(c).toBounds(radiusAt(now()) * 2.2), { paddingTopLeft: [10, 90], paddingBottomRight: [10, S.view === 'game' ? 200 : 40] });
 }
 
@@ -399,20 +495,22 @@ function render() { if (!rq) { rq = true; requestAnimationFrame(() => { rq = fal
 function pickView() {
   if (!S.code) return 'home';
   if (!S.room) return 'wait';
-  if (S.room.phase === 'lobby') return 'lobby';
+  if (S.room.phase === 'lobby') return S.editing && isHost() ? 'edit' : 'lobby';
   return outcome() ? 'over' : 'game';
 }
 function draw() {
   const v = pickView();
   if (v !== S.view) {
     S.view = v;
-    for (const id of ['home', 'wait', 'lobby', 'game', 'over']) $('#' + id).hidden = id !== v;
-    setTimeout(() => { map.invalidateSize(); if (v === 'game' || v === 'over' || (v === 'lobby' && center())) fitZone(); }, 60);
+    for (const id of ['home', 'wait', 'lobby', 'edit', 'game', 'over']) $('#' + id).hidden = id !== v;
+    if (v !== 'edit' && edMk.length) { edLine.remove(); edMk.forEach(m => m.remove()); edMk = []; S.editing = false; }
+    if (v !== 'edit') setTimeout(() => { map.invalidateSize(); if (v === 'game' || v === 'over' || (v === 'lobby' && center())) fitZone(); }, 60);
     keepAwake(v === 'game');
   }
   if (S.pocket && v !== 'game') pocket(false);
   if (v === 'home') drawHome();
   if (v === 'lobby') drawLobby();
+  if (v === 'edit') drawEdit();
   if (v === 'game') drawGame();
   if (v === 'over') drawOver();
   drawZone(); drawPlayers();
@@ -450,14 +548,23 @@ function drawLobby() {
   const dis = host ? '' : 'disabled';
   const modeHtml = `<div class="setting"><small>Game mode</small><div class="modes">${Object.entries(MODES).map(([k, m]) =>
     `<button class="mode ${s.mode === k ? 'on' : ''}" data-set="mode" data-val="${k}" ${dis}><b>${m.name}</b><span>${m.desc}</span></button>`).join('')}</div></div>`;
-  const optHtml = OPTS.filter(o => !o.only || o.only === s.mode).map(o => `<div class="setting"><small>${o.label}</small><div class="opts">${o.vals.map(x =>
-    `<button class="opt ${(s[o.k] ?? DEFAULTS[o.k]) === x ? 'on' : ''}" data-set="${o.k}" data-val="${x}" ${dis}>${o.unit === 'm' ? mLabel(x) : x + ' ' + o.unit}</button>`).join('')}</div></div>`).join('');
+  const shape = s.shape || 'circle';
+  const shapeHtml = `<div class="setting"><small>Zone shape</small><div class="opts">${SHAPES.map(([k, l]) =>
+    `<button class="opt ${shape === k ? 'on' : ''}" data-set="shape" data-val="${k}" ${dis}>${l}</button>`).join('')}</div></div>`;
+  const optHtml = shapeHtml + OPTS.filter(o => (!o.only || o.only === s.mode) && (!o.shapes || o.shapes.includes(shape))).map(o => `<div class="setting"><small>${o.label}</small><div class="opts">${o.vals.map(x =>
+    `<button class="opt ${(s[o.k] ?? DEFAULTS[o.k]) === x ? 'on' : ''}" data-set="${o.k}" data-val="${x}" ${dis}>${o.lab ? o.lab(x) : o.unit === 'm' ? mLabel(x) : x + ' ' + o.unit}</button>`).join('')}</div></div>`).join('');
   const html = modeHtml + optHtml;
   if ($('#l-settings')._h !== html) { $('#l-settings').innerHTML = html; $('#l-settings')._h = html; }
-  $('#l-center').textContent = s.center ? (host ? 'Set. Tap the map to move it.' : 'Set by the host') : (host ? 'Your location at start, or tap the map' : 'The host\u2019s location at start');
-  $('#l-centerme').hidden = !host;
+  const poly = shape !== 'circle';
+  $('#l-zlabel').textContent = poly ? 'Zone border' : 'Zone center';
+  $('#l-center').textContent = poly
+    ? (isPoly() ? `${s.poly.length} corners, ${polySize(s.poly)}` : (host ? 'Not drawn yet. Tap Draw border.' : 'The host is drawing it'))
+    : s.center ? (host ? 'Set. Tap the map to move it.' : 'Set by the host') : (host ? 'Your location at start, or tap the map' : 'The host\u2019s location at start');
+  $('#l-centerme').hidden = !host || poly;
+  $('#l-editzone').hidden = !host || !poly;
+  $('#l-editzone').textContent = isPoly() ? 'Edit border' : 'Draw border';
   $('#l-start').hidden = !host; $('#l-wait').hidden = host;
-  if (s.r1 >= s.r0) { $('#l-err').hidden = false; $('#l-err').textContent = 'The final zone is as big as the starting zone, so it won\u2019t shrink.'; }
+  if (shape === 'circle' && s.r1 >= s.r0) { $('#l-err').hidden = false; $('#l-err').textContent = 'The final zone is as big as the starting zone, so it won\u2019t shrink.'; }
   else if ($('#l-err').dataset.sticky !== '1') $('#l-err').hidden = true;
 }
 function drawGame() {
@@ -482,7 +589,9 @@ function drawGame() {
   const sqEl = $('#g-squads');
   sqEl.hidden = !M.squads;
   if (M.squads) sqEl.innerHTML = squadStandings().map(q => `<span class="sqp t${q.n}">${SQUADS[q.n]} ${q.left}</span>`).join('');
-  $('#g-zoneinfo').textContent = 'Zone ' + mLabel(radiusAt(n)) + (nextRadius(n) < radiusAt(n) - 1 ? ' \u2192 ' + mLabel(nextRadius(n)) : '');
+  $('#g-zoneinfo').textContent = isPoly()
+    ? 'Zone ' + Math.round(scaleAt(n) * 100) + '%' + (nextScale(n) < scaleAt(n) - .001 ? ' \u2192 ' + Math.round(nextScale(n) * 100) + '%' : '')
+    : 'Zone ' + mLabel(radiusAt(n)) + (nextRadius(n) < radiusAt(n) - 1 ? ' \u2192 ' + mLabel(nextRadius(n)) : '');
 
   // alerts
   let alert = null, cls = '';
@@ -621,10 +730,32 @@ function leave() {
 }
 function setSetting(k, v) {
   if (!isHost()) return;
-  const s = { ...S.room.settings, [k]: v };
+  const cur = S.room.settings;
+  if (k === 'shape') {
+    if (v === 'draw') return openEditor('draw', cur.shape === 'draw' ? cur.poly : []);
+    if (v === 'square') {
+      const c = isPoly() ? centroid(cur.poly) : cur.center || (S.loc ? [S.loc.lat, S.loc.lng] : null);
+      if (!c) return toast('Waiting for your location to place the square');
+      const poly = squarePts(c, cur.sq || 600);
+      pubState({ settings: { ...cur, shape: 'square', poly } });
+      return openEditor('square', poly);
+    }
+  }
+  if (k === 'sq' && cur.shape === 'square') {
+    const c = isPoly() ? centroid(cur.poly) : cur.center || (S.loc ? [S.loc.lat, S.loc.lng] : null);
+    if (c) { pubState({ settings: { ...cur, sq: v, poly: squarePts(c, v) } }); setTimeout(fitZone, 50); return; }
+  }
+  const s = { ...cur, [k]: v };
   if (k === 'r0' && s.r1 >= v) s.r1 = OPTS[4].vals.filter(x => x < v).pop() || s.r1;
   pubState({ settings: s });
-  if (k === 'center') setTimeout(fitZone, 50);
+  if (k === 'center' || k === 'shape') setTimeout(fitZone, 50);
+}
+function saveBorder() {
+  if (S.draft.length < 3) return toast('A border needs at least 3 corners');
+  const poly = S.draft.map(p => [+p[0].toFixed(6), +p[1].toFixed(6)]);
+  pubState({ settings: { ...S.room.settings, shape: S.editShape, poly } });
+  closeEditor();
+  setTimeout(fitZone, 120);
 }
 function setRole(id) {
   if (!isHost()) return;
@@ -645,7 +776,9 @@ function startHunt() {
     squad = {}; for (const p of ps) if (roles[p.id] === 'r') squad[p.id] = squadOf(p.id);
     if (new Set(Object.values(squad)).size < 2) return fail('Squads needs runners on at least 2 squads. Tap a runner\u2019s squad to switch it, or tap Even squads.');
   }
-  const c = S.room.settings.center || (S.loc ? [+S.loc.lat.toFixed(6), +S.loc.lng.toFixed(6)] : null);
+  const shp = S.room.settings.shape || 'circle';
+  if (shp !== 'circle' && !isPoly()) return fail('Draw your border first. It needs at least 3 corners.');
+  const c = shp !== 'circle' ? centroid(S.room.settings.poly).map(x => +x.toFixed(6)) : S.room.settings.center || (S.loc ? [+S.loc.lat.toFixed(6), +S.loc.lng.toFixed(6)] : null);
   if (!c) return fail('Prowl needs your location (or tap the map) to place the zone.');
   err.hidden = true; err.dataset.sticky = '';
   pubState({ phase: 'live', roles, squad, caught: {}, startAt: now(), settings: { ...S.room.settings, center: c } });
@@ -742,9 +875,14 @@ $('#l-even').addEventListener('click', () => {
 });
 $('#l-settings').addEventListener('click', e => {
   const b = e.target.closest('[data-set]'); if (!b || b.disabled) return;
-  setSetting(b.dataset.set, b.dataset.set === 'mode' ? b.dataset.val : +b.dataset.val);
+  setSetting(b.dataset.set, ['mode', 'shape'].includes(b.dataset.set) ? b.dataset.val : +b.dataset.val);
 });
 $('#l-take').addEventListener('click', takeOver);
+$('#l-editzone').addEventListener('click', () => { const s = S.room.settings; openEditor(s.shape === 'square' ? 'square' : 'draw', isPoly() ? s.poly : []); });
+$('#e-undo').addEventListener('click', () => { S.draft.pop(); render(); });
+$('#e-clear').addEventListener('click', () => { S.draft = []; render(); });
+$('#e-cancel').addEventListener('click', closeEditor);
+$('#e-save').addEventListener('click', saveBorder);
 $('#o-take').addEventListener('click', takeOver);
 $('#o-again').addEventListener('click', () => pubState({ phase: 'lobby', round: rid(6), caught: {}, startAt: null, winner: null, overAt: null }));
 $('#g-catch').addEventListener('click', catchFlow);
