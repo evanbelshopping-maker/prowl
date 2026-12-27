@@ -398,6 +398,12 @@ $('#pocket').addEventListener('pointerdown', e => {
 
 /* ---------- map ---------- */
 const map = L.map('map', { zoomControl: false, attributionControl: true, zoomSnap: .25, zoomDelta: .5, wheelPxPerZoomLevel: 120, rotate: true, rotateControl: false, touchRotate: false, shiftKeyRotate: true, pitchDrag: false, touchPitch: false }).setView([40.7128, -74.006], 3);
+// Use the map's own pinch-zoom instead of the rotate add-on's version (smoother on phones).
+if (window.__LTouchZoom && map.touchGestures) {
+  map.touchZoom.disable(); map.touchGestures.disable();
+  map.addHandler('touchZoom', window.__LTouchZoom);
+  if (L.Browser.touch) map.touchZoom.enable();
+}
 /* rotation: slider and buttons in the border editor, compass buttons to go back to north-up (two-finger twist is off: it lagged on phones) */
 const bearing = () => { const b = ((map.getBearing?.() || 0) % 360 + 360) % 360; return b > 180 ? b - 360 : b; };
 function syncCompass() {
@@ -411,7 +417,7 @@ function syncCompass() {
     S.sqRot = -b; render();
   }
 }
-map.on('rotate', syncCompass);
+map.on('rotate', () => { map.options.touchZoom = Math.abs(bearing()) > .5 ? 'center' : true; syncCompass(); });
 const north = () => map.setBearing ? (map.resetNorth ? map.resetNorth() : map.setBearing(0)) : null;
 if (TILES) L.tileLayer(TILES, { maxZoom: 19, attribution: '\u00a9 <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' }).addTo(map);
 const zoneMask = L.polygon([], { stroke: false, fillColor: '#000', fillOpacity: .42, interactive: false }).addTo(map);
