@@ -240,9 +240,13 @@ function inPoly(p, pts) {
   }
   return inside;
 }
-function squarePts(c, side) {
-  const h = side / 2, dy = h / 111320, dx = h / (111320 * Math.cos(c[0] * Math.PI / 180));
-  return [[c[0] + dy, c[1] - dx], [c[0] + dy, c[1] + dx], [c[0] - dy, c[1] + dx], [c[0] - dy, c[1] - dx]].map(p => [+p[0].toFixed(6), +p[1].toFixed(6)]);
+// rot: degrees clockwise from north, so the square can sit square to the (rotated) screen
+function squarePts(c, side, rot = 0) {
+  const h = side / 2, a = rot * Math.PI / 180, cs = Math.cos(a), sn = Math.sin(a), k = 111320, kc = k * Math.cos(c[0] * Math.PI / 180);
+  return [[-h, h], [h, h], [h, -h], [-h, -h]].map(([x, y]) => {
+    const xr = x * cs + y * sn, yr = -x * sn + y * cs;
+    return [+(c[0] + yr / k).toFixed(6), +(c[1] + xr / kc).toFixed(6)];
+  });
 }
 const isPoly = () => { const s = S.room?.settings; return !!s && !!s.shape && s.shape !== 'circle' && (s.poly?.length || 0) >= 3; };
 function polyAt(f) { const pts = S.room.settings.poly, c = centroid(pts); return pts.map(p => [c[0] + (p[0] - c[0]) * f, c[1] + (p[1] - c[1]) * f]); }
@@ -393,7 +397,22 @@ $('#pocket').addEventListener('pointerdown', e => {
 });
 
 /* ---------- map ---------- */
-const map = L.map('map', { zoomControl: false, attributionControl: true }).setView([40.7128, -74.006], 3);
+const map = L.map('map', { zoomControl: false, attributionControl: true, zoomSnap: .25, zoomDelta: .5, wheelPxPerZoomLevel: 120, rotate: true, rotateControl: false, touchRotate: true, shiftKeyRotate: true, pitchDrag: false, touchPitch: false }).setView([40.7128, -74.006], 3);
+/* rotation: two-finger twist anywhere, a slider in the border editor, compass buttons to go back to north-up */
+const bearing = () => { const b = ((map.getBearing?.() || 0) % 360 + 360) % 360; return b > 180 ? b - 360 : b; };
+function syncCompass() {
+  const b = bearing();
+  document.querySelectorAll('.needle').forEach(n => { n.style.transform = `rotate(${b}deg)`; });
+  document.querySelectorAll('.northbtn').forEach(n => n.classList.toggle('off', Math.abs(b) < .5));
+  const r = $('#e-rot'); if (r && document.activeElement !== r) r.value = Math.round(b);
+  if ($('#e-rotv')) $('#e-rotv').textContent = Math.round(b) + '\u00b0';
+  if (S.view === 'edit' && S.editShape === 'square' && S.sqFollow && S.draft.length === 4) {   // square turns with the screen until you drag a corner
+    S.draft = squarePts(centroid(S.draft), S.room.settings.sq || 600, -b);
+    S.sqRot = -b; render();
+  }
+}
+map.on('rotate', syncCompass);
+const north = () => map.setBearing ? (map.resetNorth ? map.resetNorth() : map.setBearing(0)) : null;
 if (TILES) L.tileLayer(TILES, { maxZoom: 19, attribution: '\u00a9 <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' }).addTo(map);
 const zoneMask = L.polygon([], { stroke: false, fillColor: '#000', fillOpacity: .42, interactive: false }).addTo(map);
 const zoneNow = L.circle([0, 0], { radius: 1, color: '#ffd400', weight: 3, fill: false, interactive: false });
@@ -410,12 +429,12 @@ map.on('click', e => {
 /* border editor: full-screen map, tap to drop corners, drag corners to move them */
 const edLine = L.polygon([], { color: '#ffd400', weight: 3, dashArray: '6 6', fillColor: '#ffd400', fillOpacity: .08, interactive: false });
 let edMk = [];
-function openEditor(shape, pts) {
-  S.editing = true; S.editShape = shape; S.draft = (pts || []).map(p => [...p]);
+function openEditor(shape, pts, follow = false) {
+  S.editing = true; S.editShape = shape; S.draft = (pts || []).map(p => [...p]); S.sqFollow = follow;
   render();
   setTimeout(() => {
     map.invalidateSize();
-    if (S.draft.length >= 2) map.fitBounds(L.latLngBounds(S.draft).pad(.3));
+    if (S.draft.length >= 2) fitPts(S.draft, 140, 190, 18, 1.7);   // leave room to drag corners outward and to turn the map
     else { const c = S.loc ? [S.loc.lat, S.loc.lng] : center(); if (c) map.setView(c, Math.max(map.getZoom(), 16)); }
   }, 80);
 }
@@ -427,13 +446,14 @@ function drawEdit() {
     edMk.forEach(m => m.remove());
     edMk = d.map((p, i) => {
       const m = L.marker(p, { draggable: true, keyboard: false, icon: L.divIcon({ className: 'vtx', html: '<i></i>', iconSize: [30, 30], iconAnchor: [15, 15] }) }).addTo(map);
-      m.on('drag', e => { const ll = e.target.getLatLng(); S.draft[i] = [+ll.lat.toFixed(6), +ll.lng.toFixed(6)]; edLine.setLatLngs(S.draft); });
+      m.on('drag', e => { S.sqFollow = false; const ll = e.target.getLatLng(); S.draft[i] = [+ll.lat.toFixed(6), +ll.lng.toFixed(6)]; edLine.setLatLngs(S.draft); });
       return m;
     });
   } else edMk.forEach((m, i) => m.setLatLng(d[i]));
   $('#e-title').textContent = draw ? 'Draw your border' : 'Adjust your square';
   $('#e-hint').textContent = draw
     ? (d.length < 3 ? `Tap the map to drop corners around your play area (${d.length} so far, need at least 3).` : `${d.length} corners. Tap to add more, or drag any corner to move it.`)
+    : S.sqFollow ? 'Turn the map with the slider (or twist with two fingers) so the streets run straight up. The square turns with it. Then drag corners to fine-tune.'
     : 'Drag the corners to line the border up with streets, fences or paths.';
   $('#e-undo').hidden = !draw; $('#e-clear').hidden = !draw;
   $('#e-undo').disabled = !d.length; $('#e-clear').disabled = !d.length;
@@ -482,11 +502,26 @@ function drawPlayers() {
   for (const id of Object.keys(S.mk)) if (!keep.has(id)) { S.mk[id].remove(); delete S.mk[id]; }
   for (const id of Object.keys(fogs)) if (!keep.has(id)) { fogs[id].remove(); delete fogs[id]; }
 }
+/* Zoom to show these points in the visible part of the map, taking the map's turn into account. */
+function fitPts(pts, padTop, padBottom, maxZoom = 18, room = 1) {
+  if (!pts.length) return;
+  const z = map.getZoom(), a = bearing() * Math.PI / 180, cs = Math.cos(a), sn = Math.sin(a);
+  const P = pts.map(p => { const q = map.project(p, z); return [q.x * cs - q.y * sn, q.x * sn + q.y * cs]; });
+  const xs = P.map(p => p[0]), ys = P.map(p => p[1]);
+  const w = Math.max(1, Math.max(...xs) - Math.min(...xs)) * room, h = Math.max(1, Math.max(...ys) - Math.min(...ys)) * room;
+  const size = map.getSize(), aw = Math.max(80, size.x - 40), ah = Math.max(80, size.y - padTop - padBottom - 20);
+  const nz = Math.max(2, Math.min(maxZoom, Math.floor((z + Math.log2(Math.min(aw / w, ah / h))) * 4) / 4));
+  const mx = (Math.max(...xs) + Math.min(...xs)) / 2, my = (Math.max(...ys) + Math.min(...ys)) / 2;
+  const mid = map.unproject(L.point(mx * cs + my * sn, -mx * sn + my * cs), z);
+  map.setView(mid, nz, { animate: false });
+  map.panBy([0, (padBottom - padTop) / 2], { animate: false });   // centre it between the top bar and the bottom panel
+}
 function fitZone() {
   const c = center(); if (!c || !S.room) return;
-  const pad = { paddingTopLeft: [10, 90], paddingBottomRight: [10, S.view === 'game' ? 200 : 40] };
-  if (isPoly()) return map.fitBounds(L.latLngBounds(polyAt(scaleAt(now()))).pad(.1), pad);
-  map.fitBounds(L.latLng(c).toBounds(radiusAt(now()) * 2.2), { paddingTopLeft: [10, 90], paddingBottomRight: [10, S.view === 'game' ? 200 : 40] });
+  const h = map.getSize().y;
+  const bottom = S.view === 'game' ? 200 : (S.view === 'lobby' || S.view === 'over') ? Math.round(h * .66) + 10 : 40;
+  const top = S.view === 'game' ? 90 : 20;
+  fitPts(isPoly() ? polyAt(scaleAt(now())) : circlePts(c, radiusAt(now())), top, bottom);
 }
 
 /* ---------- rendering ---------- */
@@ -503,6 +538,7 @@ function draw() {
   if (v !== S.view) {
     S.view = v;
     for (const id of ['home', 'wait', 'lobby', 'edit', 'game', 'over']) $('#' + id).hidden = id !== v;
+    $('#l-north').hidden = v !== 'lobby';
     if (v !== 'edit' && edMk.length) { edLine.remove(); edMk.forEach(m => m.remove()); edMk = []; S.editing = false; }
     if (v !== 'edit') setTimeout(() => { map.invalidateSize(); if (v === 'game' || v === 'over' || (v === 'lobby' && center())) fitZone(); }, 60);
     keepAwake(v === 'game');
@@ -513,7 +549,7 @@ function draw() {
   if (v === 'edit') drawEdit();
   if (v === 'game') drawGame();
   if (v === 'over') drawOver();
-  drawZone(); drawPlayers();
+  drawZone(); drawPlayers(); syncCompass();
 }
 function drawHome() {
   const inst = $('#h-install');
@@ -736,14 +772,14 @@ function setSetting(k, v) {
     if (v === 'square') {
       const c = isPoly() ? centroid(cur.poly) : cur.center || (S.loc ? [S.loc.lat, S.loc.lng] : null);
       if (!c) return toast('Waiting for your location to place the square');
-      const poly = squarePts(c, cur.sq || 600);
-      pubState({ settings: { ...cur, shape: 'square', poly } });
-      return openEditor('square', poly);
+      const rot = -bearing(), poly = squarePts(c, cur.sq || 600, rot);
+      pubState({ settings: { ...cur, shape: 'square', poly, sqRot: rot } });
+      return openEditor('square', poly, true);
     }
   }
   if (k === 'sq' && cur.shape === 'square') {
     const c = isPoly() ? centroid(cur.poly) : cur.center || (S.loc ? [S.loc.lat, S.loc.lng] : null);
-    if (c) { pubState({ settings: { ...cur, sq: v, poly: squarePts(c, v) } }); setTimeout(fitZone, 50); return; }
+    if (c) { pubState({ settings: { ...cur, sq: v, poly: squarePts(c, v, cur.sqRot || 0) } }); setTimeout(fitZone, 50); return; }
   }
   const s = { ...cur, [k]: v };
   if (k === 'r0' && s.r1 >= v) s.r1 = OPTS[4].vals.filter(x => x < v).pop() || s.r1;
@@ -753,7 +789,7 @@ function setSetting(k, v) {
 function saveBorder() {
   if (S.draft.length < 3) return toast('A border needs at least 3 corners');
   const poly = S.draft.map(p => [+p[0].toFixed(6), +p[1].toFixed(6)]);
-  pubState({ settings: { ...S.room.settings, shape: S.editShape, poly } });
+  pubState({ settings: { ...S.room.settings, shape: S.editShape, poly, ...(S.editShape === 'square' && S.sqRot != null ? { sqRot: S.sqRot } : {}) } });
   closeEditor();
   setTimeout(fitZone, 120);
 }
@@ -883,6 +919,10 @@ $('#e-undo').addEventListener('click', () => { S.draft.pop(); render(); });
 $('#e-clear').addEventListener('click', () => { S.draft = []; render(); });
 $('#e-cancel').addEventListener('click', closeEditor);
 $('#e-save').addEventListener('click', saveBorder);
+$('#e-rot').addEventListener('input', e => { map.setBearing(+e.target.value); });
+for (const id of ['#e-north', '#g-north', '#l-north']) $(id).addEventListener('click', north);
+$('#e-rl').addEventListener('click', () => map.setBearing(bearing() - 15));
+$('#e-rr').addEventListener('click', () => map.setBearing(bearing() + 15));
 $('#o-take').addEventListener('click', takeOver);
 $('#o-again').addEventListener('click', () => pubState({ phase: 'lobby', round: rid(6), caught: {}, startAt: null, winner: null, overAt: null }));
 $('#g-catch').addEventListener('click', catchFlow);
@@ -923,5 +963,5 @@ if ('serviceWorker' in navigator && location.protocol === 'https:') {
 }
 
 // test hook
-window.__prowl = S;
+window.__prowl = S; window.__map = map;
 }

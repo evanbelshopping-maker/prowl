@@ -17,7 +17,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;600;800;900&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="vendor/leaflet.css">
-<link rel="stylesheet" href="app.css?v=6">
+<link rel="stylesheet" href="app.css?v=7">
 </head>
 <body>
 <div id="map"></div>
@@ -86,6 +86,7 @@
 </section>
 
 <!-- LOBBY -->
+<button id="l-north" class="fab northbtn off" hidden aria-label="Turn map back to north up"><svg class="needle" viewBox="0 0 24 24"><path d="M12 2l4 10h-8z" class="nn"/><path d="M12 22l-4-10h8z" class="ns"/></svg></button>
 <section id="lobby" class="sheet" hidden>
   <div class="grab"></div>
   <div class="code-row">
@@ -130,6 +131,13 @@
     <p id="e-hint"></p>
   </div>
   <div class="edit-bar">
+    <div class="rot">
+      <button id="e-rl" class="btn sm" aria-label="Turn map left">⟲</button>
+      <label for="e-rot">Turn map <b id="e-rotv">0°</b></label>
+      <input id="e-rot" type="range" min="-180" max="180" step="1" value="0">
+      <button id="e-rr" class="btn sm" aria-label="Turn map right">⟳</button>
+      <button id="e-north" class="btn sm northbtn" aria-label="North up"><svg class="needle" viewBox="0 0 24 24"><path d="M12 2l4 10h-8z" class="nn"/><path d="M12 22l-4-10h8z" class="ns"/></svg></button>
+    </div>
     <button id="e-undo" class="btn sm">Undo</button>
     <button id="e-clear" class="btn sm">Clear</button>
     <span class="grow"></span>
@@ -149,6 +157,7 @@
   </header>
   <div id="g-alert" class="alert" hidden></div>
   <div class="mapbtns">
+    <button id="g-north" class="fab northbtn off" aria-label="Turn map back to north up"><svg class="needle" viewBox="0 0 24 24"><path d="M12 2l4 10h-8z" class="nn"/><path d="M12 22l-4-10h8z" class="ns"/></svg></button>
     <button id="g-me" class="fab" aria-label="Center on me"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/><circle cx="12" cy="12" r="8" fill="none"/></svg></button>
     <button id="g-zone" class="fab" aria-label="Show zone"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none"/><circle cx="12" cy="12" r="5" fill="none" stroke-dasharray="2 2"/></svg></button>
   </div>
@@ -204,7 +213,8 @@
 </div>
 
 <script src="vendor/leaflet.js"></script>
+<script src="vendor/leaflet-rotate.js"></script>
 <script src="vendor/mqtt.min.js"></script>
-<script src="app.js?v=6"></script>
+<script src="app.js?v=7"></script>
 </body>
 </html>
