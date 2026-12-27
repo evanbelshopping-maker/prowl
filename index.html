@@ -17,7 +17,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;600;800;900&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="vendor/leaflet.css">
-<link rel="stylesheet" href="app.css?v=9">
+<link rel="stylesheet" href="app.css?v=10">
 </head>
 <body>
 <div id="map"></div>
@@ -99,6 +99,10 @@
   <p class="net-line"><i class="dot"></i><span class="net">Connecting…</span></p>
   <p id="l-locwarn" class="warn" hidden></p>
   <p class="tip"><b>Keep Prowl open during the hunt.</b> If you lock your phone, it stops sending your location and you miss pings. Tap <b>Pocket</b> in the game to black out the screen and put your phone away.</p>
+  <div class="row wrap tools">
+    <button id="l-voice" class="btn sm">Voice: on</button>
+    <button id="l-stats" class="btn sm">Leaderboard</button>
+  </div>
   <p id="l-takeover" class="warn" hidden>The host looks offline. <button id="l-take" class="link">Take over as host</button></p>
 
   <h3>Players <span id="l-count" class="mut"></span></h3>
@@ -106,12 +110,17 @@
   <p id="l-sqtip" class="fine" hidden>Squads: tap the colored squad button next to your name to switch squads.</p>
   <div id="l-hosttools" class="row wrap">
     <button id="l-shuffle" class="btn sm">Pick a random hunter</button>
+    <button id="l-presets" class="btn sm">Saved rules</button>
     <button id="l-even" class="btn sm" hidden>Even squads</button>
     <span class="fine">Tap a role to switch it.</span>
   </div>
 
   <h3>Rules</h3>
   <div id="l-settings"></div>
+  <div class="zone-row" id="l-cprow" hidden>
+    <div><small>Checkpoints</small><span id="l-cpinfo"></span></div>
+    <button id="l-cpedit" class="btn sm">Place checkpoints</button>
+  </div>
   <div class="zone-row">
     <div><small id="l-zlabel">Zone center</small><span id="l-center"></span></div>
     <button id="l-centerme" class="btn sm">Use my spot</button>
@@ -119,6 +128,7 @@
   </div>
 
   <p id="l-err" class="err" hidden></p>
+  <button id="l-ready" class="btn big">I’m ready</button>
   <button id="l-start" class="btn primary big">Start the hunt</button>
   <p id="l-wait" class="mut center-t">Waiting for the host to start…</p>
   <button id="l-leave" class="btn ghost">Leave hunt</button>
@@ -167,7 +177,9 @@
       <span><b id="g-hunters">0</b> hunting</span>
       <span id="g-zoneinfo" class="mut"></span>
       <span id="g-squads" class="sqs" hidden></span>
+      <span id="g-cps" class="cps" hidden></span>
     </div>
+    <div id="g-powers" class="powers" hidden></div>
     <div class="acts">
       <button id="g-catch" class="btn big"></button>
       <button id="g-pocket" class="btn big pocketbtn" aria-label="Pocket mode: black out the screen">Pocket</button>
@@ -177,6 +189,7 @@
       <ul id="g-players" class="plist"></ul>
       <div class="row">
         <button id="g-end" class="btn sm ghost">End hunt for everyone</button>
+        <button id="g-voice" class="btn sm ghost">Voice: on</button>
         <button id="g-leave" class="btn sm ghost">Leave</button>
       </div>
     </details>
@@ -188,6 +201,10 @@
   <div class="grab"></div>
   <h2 id="o-title"></h2>
   <p id="o-sub" class="mut"></p>
+  <div class="row wrap tools o-tools">
+    <button id="o-replay" class="btn sm">Watch replay</button>
+    <button id="o-stats" class="btn sm">Leaderboard</button>
+  </div>
   <ul id="o-list" class="plist"></ul>
   <p id="o-takeover" class="warn" hidden>The host looks offline. <button id="o-take" class="link">Take over as host</button></p>
   <button id="o-again" class="btn primary big">New round, same crew</button>
@@ -203,6 +220,14 @@
   </div>
 </div>
 <div id="toast" role="status" aria-live="polite"></div>
+<div id="replay" hidden>
+  <div class="rp-top"><div><small>Replay</small><b id="rp-time">0:00</b></div><button id="rp-close" class="btn sm">Close</button></div>
+  <div class="rp-bot">
+    <div id="rp-legend" class="rp-legend"></div>
+    <div class="rp-bar"><button id="rp-play" class="btn sm primary">Play</button><input id="rp-slider" type="range" min="0" max="1000" value="0" aria-label="Replay time"><button id="rp-speed" class="btn sm">1x</button></div>
+  </div>
+</div>
+<div id="count" hidden><b id="count-n">3</b><span id="count-s"></span></div>
 <div id="pocket" hidden>
   <div class="pk-in">
     <b>Pocket mode</b>
@@ -216,6 +241,6 @@
 <script>window.__LTouchZoom = L.Map.TouchZoom; /* keep the map's own pinch-zoom; the rotate add-on replaces it */</script>
 <script src="vendor/leaflet-rotate.js"></script>
 <script src="vendor/mqtt.min.js"></script>
-<script src="app.js?v=9"></script>
+<script src="app.js?v=10"></script>
 </body>
 </html>

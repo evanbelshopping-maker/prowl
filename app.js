@@ -20,7 +20,15 @@ const MODES = {
   fog:  { name: 'Fog', desc: 'Pings show a 150 m area, not an exact spot.', convert: true, fog: 150 },
   duel: { name: 'Two-way', desc: 'Hunters get pinged to runners too.', convert: true, twoWay: true },
   squads: { name: 'Squads', desc: 'Runners split into teams and only see their own squad. The squad with the most runners left wins.', convert: true, squads: true },
+  points: { name: 'Checkpoints', desc: 'Runners must reach every checkpoint before time runs out. Caught runners are out.', convert: false, cps: true },
 };
+const POWERS = {
+  ghost: { name: 'Ghost', side: 'r', desc: 'Vanish from the next ping.' },
+  decoy: { name: 'Decoy', side: 'r', desc: 'Your next ping shows a spot you pick on the map.' },
+  radar: { name: 'Radar', side: 'h', desc: 'Ping every runner right now.' },
+  sniff: { name: 'Sniff', side: 'h', desc: 'See how far the nearest runner is, for 20 seconds.' },
+};
+const CP_R = 25, CP_HOLD = 10000, CP_MAX = 8;   // checkpoint radius (m), time to hold it (ms), most checkpoints
 const SQUADS = ['Blue', 'Green', 'Purple', 'Pink'];
 const OPTS = [
   { k: 'head', label: 'Head start', vals: [1, 2, 3, 5, 10], unit: 'min' },
@@ -33,7 +41,8 @@ const OPTS = [
   { k: 'fin',  label: 'Final zone size', vals: [1, .75, .5, .33, .2], shapes: ['square', 'draw'], lab: x => x === 1 ? 'No shrink' : Math.round(x * 100) + '%' },
 ];
 const SHAPES = [['circle', 'Circle'], ['square', 'Square'], ['draw', 'Draw your own']];
-const DEFAULTS = { mode: 'pack', head: 3, ping: 3, dur: 30, r0: 700, r1: 150, nsq: 2, shape: 'circle', poly: null, sq: 600, fin: .5, center: null };
+const DEFAULTS = { mode: 'pack', head: 3, ping: 3, dur: 30, r0: 700, r1: 150, nsq: 2, shape: 'circle', poly: null, sq: 600, fin: .5, center: null, frenzy: 0, range: 0, cps: null, pw: { on: 0, ghost: 1, decoy: 1, radar: 1, sniff: 1, uses: 1 } };
+const COUNTDOWN = 3600;   // 3-2-1 before the head start
 
 /* ---------- helpers ---------- */
 const $ = s => document.querySelector(s);
@@ -63,6 +72,8 @@ const S = {
   room: null, players: {}, caught: {}, seen: new Set(),
   loc: null, locErr: null, watch: null, lastPub: 0, lastPing: null, warned: null,
   clients: [], view: null, wake: null, mk: {}, mapFit: null, waitTimer: null, outBeep: 0,
+  cpd: {}, hold: {}, picking: null, sniffUntil: 0,
+  track: [], trackRound: null, trPub: 0, tracks: {}, replay: null,
 };
 
 /* ---------- crypto ---------- */
@@ -117,6 +128,7 @@ async function recv(base, topic, buf) {
   if (sub === 's') onState(m);
   else if (sub.startsWith('p/')) onPlayer(m);
   else if (sub === 'e') onEvent(m);
+  else if (sub.startsWith('tr/')) onTrack(m);
   render();
 }
 
@@ -126,8 +138,9 @@ function onState(m) {
   const fresh = !S.room || S.room.round !== m.round;
   S.room = m;
   clearTimeout(S.waitTimer);
-  if (fresh) { S.caught = {}; S.lastPing = null; S.warned = null; S.mapFit = null; }
+  if (fresh) { S.caught = {}; S.cpd = {}; S.hold = {}; S.lastPing = null; S.warned = null; S.mapFit = null; S.picking = null; S.sniffUntil = 0; }
   for (const [id, c] of Object.entries(m.caught || {})) addCatch(id, c.by, c.at, m.round);
+  for (const [i, c] of Object.entries(m.cpd || {})) addCp(+i, c.by, c.at, m.round);
   for (const p of Object.values(S.players)) mergeFromPlayer(p);
 }
 function onPlayer(m) {
@@ -142,11 +155,166 @@ function mergeFromPlayer(p) {
   if (!S.room) return;
   if (p.caught) addCatch(p.id, p.caught.by, p.caught.at, p.caught.round);
   for (const c of p.claims || []) addCatch(c.target, p.id, c.at, c.round);
+  for (const c of p.cps || []) addCp(c.i, p.id, c.at, c.round);
 }
 function onEvent(m) {
   if (!m || !m.eid || S.seen.has(m.eid)) return;
   S.seen.add(m.eid);
   if (m.k === 'catch') addCatch(m.target, m.by, m.at, m.round);
+  if (m.k === 'cp') addCp(m.i, m.by, m.at, m.round);
+  if (m.k === 'radar' && S.room && m.round === S.room.round) onRadar(m);
+}
+/* ---------- tracks (for the replay and distance stats) ---------- */
+// Each phone records its own path during the hunt: [seconds since start, lat*1e5, lng*1e5]
+function onTrack(m) {
+  if (!m || !m.id || !Array.isArray(m.p)) return;
+  const cur = S.tracks[m.id];
+  if (cur && cur.round === m.round && cur.p.length >= m.p.length) return;
+  S.tracks[m.id] = m;
+  statsDist(m);
+}
+function recordTrack(n) {
+  const r = S.room;
+  if (S.trackRound !== r.round) { S.trackRound = r.round; S.track = LS.get('prowl.track.' + r.round, []); }
+  if (!S.loc || roleOf(S.me) === 'x' && !S.caught[S.me]) return;
+  const sec = Math.round((n - r.startAt) / 1000), last = S.track[S.track.length - 1];
+  const pt = [sec, Math.round(S.loc.lat * 1e5), Math.round(S.loc.lng * 1e5)];
+  if (last && sec - last[0] < 15 && Math.hypot(pt[1] - last[1], (pt[2] - last[2]) * Math.cos(S.loc.lat * Math.PI / 180)) < 8) return;   // < ~8 m and < 15 s: skip
+  if (last && sec - last[0] < 3) return;
+  S.track.push(pt);
+  LS.set('prowl.track.' + r.round, S.track);
+  if (n - S.trPub > 60000) pubTrack();
+}
+function pubTrack() {
+  const r = S.room; if (!r || S.trackRound !== r.round || !S.track.length) return;
+  S.trPub = now();
+  const m = { id: S.me, round: r.round, s: r.startAt, p: S.track };
+  S.tracks[S.me] = m;
+  pub('tr/' + S.me, m, true);
+}
+const trackOf = id => { const t = S.tracks[id]; return t && t.round === S.room?.round ? t : null; };
+function trackDist(t) {
+  let d = 0; const p = t.p;
+  for (let i = 1; i < p.length; i++) d += dist([p[i - 1][1] / 1e5, p[i - 1][2] / 1e5], [p[i][1] / 1e5, p[i][2] / 1e5]);
+  return d;
+}
+function posAt(t, ms) {   // where was this player at time ms (since the start)?
+  const p = t.p, s = ms / 1000;
+  if (!p.length || s < p[0][0]) return null;
+  for (let i = 1; i < p.length; i++) if (p[i][0] >= s) {
+    const a = p[i - 1], b = p[i], f = (s - a[0]) / Math.max(1, b[0] - a[0]);
+    return [(a[1] + (b[1] - a[1]) * f) / 1e5, (a[2] + (b[2] - a[2]) * f) / 1e5];
+  }
+  const l = p[p.length - 1]; return [l[1] / 1e5, l[2] / 1e5];
+}
+
+/* ---------- crew stats (kept on each phone, per crew code) ---------- */
+const statsKey = () => 'prowl.stats.' + S.code;
+function recordStats() {
+  const r = S.room, o = outcome();
+  if (!r || r.phase !== 'over' || !o || o.winner === 'none' || !r.roles || S.statsDone === r.round) return;
+  S.statsDone = r.round;
+  const st = LS.get(statsKey(), { games: {} });
+  if (st.games[r.round]) return;
+  const t = T(), M = mode();
+  const topLeft = M.squads ? (squadStandings()[0] || {}).left : 0;
+  const players = {};
+  for (const [id, role] of Object.entries(r.roles)) {
+    const c = S.caught[id], tr = trackOf(id);
+    let won = role === o.winner;
+    if (won && role === 'r' && !M.cps) won = M.squads ? squadStandings().some(q => q.left === topLeft && q.ids.includes(id)) : !c;
+    players[id] = {
+      name: S.players[id]?.name || 'Player', role, won: won ? 1 : 0,
+      catches: Object.entries(S.caught).filter(([tid, x]) => x.by === id && tid !== id).length,
+      caught: c ? 1 : 0,
+      surv: role === 'r' ? Math.max(0, (c ? c.at : o.at) - t.hunt) : 0,
+      dist: tr ? Math.round(trackDist(tr)) : 0,
+      cps: Object.values(S.cpd).filter(x => x.by === id).length,
+    };
+  }
+  st.games[r.round] = { at: o.at, mode: r.settings.mode, winner: o.winner, players };
+  const keys = Object.keys(st.games).sort((a, b) => st.games[a].at - st.games[b].at);
+  while (keys.length > 60) delete st.games[keys.shift()];
+  LS.set(statsKey(), st);
+}
+function statsDist(tr) {
+  if (!S.code) return;
+  const st = LS.get(statsKey(), null), g = st?.games?.[tr.round], p = g?.players?.[tr.id];
+  if (!p) return;
+  const d = Math.round(trackDist(tr));
+  if (d > p.dist) { p.dist = d; LS.set(statsKey(), st); }
+}
+function showStats() {
+  const st = LS.get(statsKey(), { games: {} }), games = Object.values(st.games);
+  if (!games.length) return modal({ title: 'Leaderboard', body: '<p>No finished hunts yet with this crew. Play a round and the stats show up here.</p>', actions: [{ label: 'Close', cls: 'btn primary' }] });
+  const A = {};
+  for (const g of games) for (const [id, p] of Object.entries(g.players)) {
+    const a = A[id] ||= { name: p.name, games: 0, wins: 0, catches: 0, runs: 0, surv: 0, dist: 0, cps: 0 };
+    a.name = p.name; a.games++; a.wins += p.won; a.catches += p.catches; a.dist += p.dist; a.cps += p.cps;
+    if (p.role === 'r') { a.runs++; a.surv += p.surv; }
+  }
+  const rows = Object.values(A).sort((a, b) => b.wins - a.wins || b.catches - a.catches || b.surv - a.surv);
+  const best = (f, ok = () => true) => { const xs = rows.filter(ok).sort((a, b) => f(b) - f(a)); return xs.length && f(xs[0]) > 0 ? xs[0] : null; };
+  const awards = [
+    ['Most catches', best(a => a.catches), a => a.catches + (a.catches === 1 ? ' catch' : ' catches')],
+    ['Slipperiest runner', best(a => a.runs ? a.surv / a.runs : 0), a => fmt(a.surv / a.runs) + ' average survival'],
+    ['Marathon', best(a => a.dist), a => mLabel(a.dist) + ' covered'],
+    ['Checkpoint king', best(a => a.cps), a => a.cps + ' checkpoints'],
+  ].filter(x => x[1]);
+  modal({
+    title: 'Crew leaderboard',
+    body: `<p class="mut">${games.length} hunt${games.length === 1 ? '' : 's'} with this crew, saved on this phone.</p>` +
+      (awards.length ? `<div class="awards">${awards.map(([t, a, f]) => `<div><small>${t}</small><b>${esc(a.name)}</b><span>${esc(f(a))}</span></div>`).join('')}</div>` : '') +
+      `<table class="lb"><tr><th>Player</th><th>Wins</th><th>Played</th><th>Catches</th><th>Distance</th></tr>${rows.map(a => `<tr><td>${esc(a.name)}</td><td>${a.wins}</td><td>${a.games}</td><td>${a.catches}</td><td>${mLabel(a.dist)}</td></tr>`).join('')}</table>`,
+    actions: [{ label: 'Reset', cls: 'btn', run: () => { modal({ title: 'Reset this crew\u2019s stats?', body: '<p>This only clears them on this phone.</p>', actions: [{ label: 'Keep', cls: 'btn' }, { label: 'Reset', cls: 'btn hunt', run: () => { LS.del(statsKey()); toast('Stats reset'); } }] }); return false; } }, { label: 'Close', cls: 'btn primary' }],
+  });
+}
+
+/* ---------- saved rule presets (on the host's phone) ---------- */
+function showPresets() {
+  const list = LS.get('prowl.presets', []);
+  modal({
+    title: 'Saved rules',
+    body: `<p class="mut">Save this round\u2019s rules (mode, times, zone, checkpoints, power-ups) and load them any time.</p>` +
+      (list.length ? `<ul class="presets">${list.map((p, i) => `<li><div><b>${esc(p.name)}</b><span>${esc((MODES[p.s.mode] || MODES.pack).name)} \u00b7 ${p.s.dur} min${p.s.pw?.on ? ' \u00b7 power-ups' : ''}${p.s.frenzy ? ' \u00b7 frenzy' : ''}</span></div><button class="btn sm primary" data-pload="${i}">Load</button><button class="btn sm" data-pdel="${i}" aria-label="Delete ${esc(p.name)}">\u2715</button></li>`).join('')}</ul>` : '<p>No saved rules yet.</p>') +
+      `<div class="row"><input id="p-name" maxlength="24" placeholder="Name, like Park after school"></div>`,
+    actions: [{ label: 'Close', cls: 'btn' }, { label: 'Save current rules', cls: 'btn primary', run: () => {
+      const name = $('#p-name').value.trim() || 'Rules ' + (list.length + 1);
+      const s = { ...S.room.settings };
+      const next = [{ name, s, at: now() }, ...list.filter(p => p.name !== name)].slice(0, 20);
+      LS.set('prowl.presets', next); toast(`Saved \u201c${name}\u201d`);
+    } }],
+  });
+  $('#m-body').onclick = e => {
+    const l = e.target.closest('[data-pload]'), d = e.target.closest('[data-pdel]');
+    if (l) { const p = list[+l.dataset.pload]; pubState({ settings: { ...DEFAULTS, ...p.s, pw: { ...DEFAULTS.pw, ...(p.s.pw || {}) } } }); closeModal(); toast(`Loaded \u201c${p.name}\u201d`); setTimeout(fitZone, 80); }
+    if (d) { list.splice(+d.dataset.pdel, 1); LS.set('prowl.presets', list); showPresets(); }
+  };
+}
+
+function addCp(i, by, at, round) {
+  const r = S.room;
+  if (!r || round !== r.round || S.cpd[i] || !(r.settings.cps || [])[i]) return;
+  S.cpd[i] = { by, at };
+  if (now() - at < 90000) {
+    const total = r.settings.cps.length, got = Object.keys(S.cpd).length;
+    toast(`${by === S.me ? 'You' : nameOf(by)} captured checkpoint ${i + 1} (${got} of ${total})`, by === S.me ? '' : 'h');
+    beep(by === S.me ? 990 : 520, .25);
+    say(`${by === S.me ? 'You' : nameOf(by)} captured checkpoint ${i + 1}. ${total - got ? (total - got) + ' to go.' : 'That was the last one!'}`);
+  }
+  if (isHost()) queueStatePub();
+}
+function onRadar(m) {
+  const my = roleOf(S.me), recent = now() - m.at < 60000;
+  if (my === 'r' && !S.caught[S.me] && S.loc && recent) {
+    let pl = [S.loc.lat, S.loc.lng];
+    if (mode().fog) pl = fuzz(pl, mode().fog * .85);
+    pubMe({ pl, plr: S.room.round, pt: now(), pr: S.room.round, pgk: null });
+    toast('Radar! The hunters just pinged you.', 'h'); beep(880, .35); say('Radar! The hunters just pinged your location.');
+  } else if (recent && my === 'h') {
+    toast(m.by === S.me ? 'Radar sent. Fresh runner pings incoming.' : `${nameOf(m.by)} used Radar. Fresh runner pings incoming.`);
+    if (m.by !== S.me) say(`${nameOf(m.by)} used Radar.`);
+  }
 }
 function addCatch(target, by, at, round) {
   const r = S.room;
@@ -159,7 +327,7 @@ function addCatch(target, by, at, round) {
     if (recent) {
       pocket(false);
       const who = by && S.players[by] ? S.players[by].name : 'a hunter';
-      beep(330, .5);
+      beep(330, .5); say(`You got caught by ${who}.`);
       modal({
         title: 'You got caught',
         body: `<p>${esc(who)} got you.${mode().convert ? ' You\u2019re a hunter now. Go find the others.' : ' You\u2019re out, but you can watch the rest of the hunt.'}</p>`,
@@ -168,18 +336,18 @@ function addCatch(target, by, at, round) {
     }
   } else if (recent) {
     toast(`${nameOf(target)} was caught${by && by !== target ? ' by ' + nameOf(by) : ''}`, 'h');
-    beep(520, .2);
+    beep(520, .2); say(`${nameOf(target)} was caught${by && by !== target ? ' by ' + nameOf(by) : ''}.`);
   }
   if (isHost()) queueStatePub();
 }
 let stateQ = null;
-function queueStatePub() { clearTimeout(stateQ); stateQ = setTimeout(() => pubState({ caught: { ...S.caught } }), 400); }
+function queueStatePub() { clearTimeout(stateQ); stateQ = setTimeout(() => pubState({ caught: { ...S.caught }, cpd: { ...S.cpd } }), 400); }
 
 /* ---------- publishing ---------- */
 function pubMe(patch) {
   if (!S.me) return;
   const prev = S.players[S.me] || {};
-  const r = { ...prev, ...patch, id: S.me, name: S.name, loc: S.loc || prev.loc || null, t: now() };
+  const r = { ...prev, ...patch, id: S.me, name: S.name, loc: S.loc || prev.loc || null, t: Math.max(now(), (prev.t || 0) + 1) };   // always newer, so two updates in the same millisecond can't cancel out
   S.players[S.me] = r; S.lastPub = now();
   pub('p/' + S.me, r, true);
 }
@@ -194,35 +362,38 @@ function pubState(patch) {
 const isHost = () => !!S.room && S.room.host === S.me;
 const mode = () => MODES[S.room?.settings?.mode] || MODES.pack;
 const nameOf = id => S.players[id]?.name || 'Someone';
+/* Timeline: countdown (start) -> head start -> hunt -> end. Pings every few minutes; with
+   Final frenzy on, the last 5 minutes (or last third of a short hunt) ping every 30 s and the zone
+   jumps to its final size. */
+let schedMemo = { key: '', v: null };
 function T() {
   const r = S.room, s = r.settings, start = r.startAt || now();
+  const key = start + '|' + s.head + '|' + s.ping + '|' + s.dur + '|' + (s.frenzy ? 1 : 0);
+  if (schedMemo.key === key) return schedMemo.v;
   const hunt = start + s.head * MIN, every = s.ping * MIN, end = hunt + s.dur * MIN;
-  return { start, hunt, every, end, steps: Math.max(1, Math.floor(s.dur / s.ping)) };
+  const fs = s.frenzy ? Math.max(hunt + every, end - Math.min(5, s.dur / 3) * MIN) : null;
+  const pings = [], reg = [];
+  for (let x = hunt; x < (fs ?? end) - 500; x += every) { pings.push(x); reg.push(x); }
+  if (fs) for (let x = fs; x < end - 500; x += .5 * MIN) if (!pings.length || x - pings[pings.length - 1] > 1000) pings.push(x);
+  const steps = fs ? Math.max(1, reg.length) : Math.max(1, Math.floor(s.dur / s.ping));
+  const v = { start, hunt, every, end, fs, pings, reg, steps };
+  schedMemo = { key, v };
+  return v;
 }
-function pingIdx(n) { const t = T(); return n < t.hunt ? -1 : Math.floor((Math.min(n, t.end - 1) - t.hunt) / t.every); }
-function radiusAt(n) {
-  const s = S.room.settings, t = T();
-  if (S.room.phase === 'lobby' || n < t.hunt) return s.r0;
-  const k = Math.min(t.steps, pingIdx(n));
-  return s.r0 - (s.r0 - Math.min(s.r1, s.r0)) * (k / t.steps);
+function pingIdx(n) { const p = T().pings; let k = -1; for (let i = 0; i < p.length && p[i] <= n; i++) k = i; return k; }
+function nextPingAt(n) { return T().pings.find(x => x > n) ?? null; }
+function shrinkAt(n) {   // 0 = starting size, 1 = final size
+  const t = T();
+  if (S.room.phase === 'lobby' || n < t.hunt) return 0;
+  if (t.fs && n >= t.fs) return 1;
+  let k = -1; for (let i = 0; i < t.reg.length && t.reg[i] <= n; i++) k = i;
+  return Math.min(1, Math.max(0, k) / t.steps);
 }
-function nextRadius(n) {
-  const s = S.room.settings, t = T();
-  const k = n < t.hunt ? 0 : Math.min(t.steps, pingIdx(n) + 1);
-  return s.r0 - (s.r0 - Math.min(s.r1, s.r0)) * (k / t.steps);
-}
+function radiusAt(n) { const s = S.room.settings; return s.r0 - (s.r0 - Math.min(s.r1, s.r0)) * shrinkAt(n); }
+function nextRadius(n) { const s = S.room.settings; if (S.room.phase === 'lobby') return Math.min(s.r1, s.r0); const x = nextPingAt(n); return radiusAt(x ?? n); }
 /* Square and drawn zones shrink toward their middle, keeping their shape. */
-function scaleAt(n) {
-  const s = S.room.settings, t = T();
-  if (S.room.phase === 'lobby' || n < t.hunt) return 1;
-  return 1 - (1 - (s.fin ?? .5)) * (Math.min(t.steps, pingIdx(n)) / t.steps);
-}
-function nextScale(n) {
-  const s = S.room.settings, t = T();
-  if (S.room.phase === 'lobby') return s.fin ?? .5;
-  const k = n < t.hunt ? 0 : Math.min(t.steps, pingIdx(n) + 1);
-  return 1 - (1 - (s.fin ?? .5)) * (k / t.steps);
-}
+function scaleAt(n) { return 1 - (1 - (S.room.settings.fin ?? .5)) * shrinkAt(n); }
+function nextScale(n) { if (S.room.phase === 'lobby') return S.room.settings.fin ?? .5; const x = nextPingAt(n); return scaleAt(x ?? n); }
 function centroid(pts) {
   let a = 0, x = 0, y = 0;
   for (let i = 0; i < pts.length; i++) {
@@ -294,9 +465,59 @@ function outcome() {
   if (!r || r.phase === 'lobby') return null;
   if (r.phase === 'over') return { winner: r.winner, at: r.overAt };
   const runners = initialRunners(), left = runners.filter(id => !S.caught[id]);
+  if (mode().cps) {
+    const total = (r.settings.cps || []).length, got = Object.values(S.cpd);
+    if (total && got.length >= total) return { winner: 'r', at: Math.max(...got.map(c => c.at)) };
+  }
   if (runners.length && !left.length) return { winner: 'h', at: Math.max(...runners.map(id => S.caught[id].at)) };
-  if (now() >= T().end) return { winner: 'r', at: T().end };
+  if (now() >= T().end) return { winner: mode().cps ? 'h' : 'r', at: T().end, timeUp: true };
   return null;
+}
+/* power-ups */
+const pwSet = () => ({ ...DEFAULTS.pw, ...(S.room?.settings?.pw || {}) });
+function pwUsed(k) { const m = S.players[S.me] || {}; return m.pu && m.pu.round === S.room.round ? m.pu[k] || 0 : 0; }
+const pwLeft = k => pwSet().uses - pwUsed(k);
+function pwSpend(k, extra) { const m = S.players[S.me] || {}, rd = S.room.round; const pu = m.pu && m.pu.round === rd ? { ...m.pu } : { round: rd }; pu[k] = (pu[k] || 0) + 1; pubMe({ ...extra, pu }); }
+function usePower(k) {
+  const n = now(), t = T(), rd = S.room.round, me = S.players[S.me] || {};
+  if (pwLeft(k) <= 0) return toast('No uses left');
+  if (n < t.start) return toast('Wait for the countdown');
+  const kNext = n < t.hunt ? 0 : pingIdx(n) + 1;
+  if (k === 'ghost') {
+    if (nextPingAt(n) == null && n >= t.hunt) return toast('There are no more pings this hunt');
+    if (me.gr === rd && me.gk === kNext) return toast('Ghost is already set for the next ping');
+    pwSpend('ghost', { gk: kNext, gr: rd });
+    toast('Ghost on. You\u2019ll vanish from the next ping.'); say('Ghost on. You will vanish from the next ping.');
+  } else if (k === 'decoy') {
+    if (nextPingAt(n) == null && n >= t.hunt) return toast('There are no more pings this hunt');
+    S.picking = { k: 'decoy', until: n + 30000 };
+    toast('Tap the map where you want your fake ping to show');
+  } else if (k === 'radar') {
+    if (n < t.hunt) return toast('Radar unlocks when the head start ends');
+    const ev = { k: 'radar', eid: rid(10), by: S.me, at: n, round: rd };
+    pwSpend('radar'); pub('e', ev, false); onEvent(ev); beep(660, .3);
+  } else if (k === 'sniff') {
+    if (n < t.hunt) return toast('Sniff unlocks when the head start ends');
+    pwSpend('sniff'); S.sniffUntil = n + 20000; say('Sniffing for runners.');
+  }
+  render();
+}
+function placeDecoy(pt) {
+  const n = now(), t = T(), kNext = n < t.hunt ? 0 : pingIdx(n) + 1;
+  S.picking = null;
+  pwSpend('decoy', { dk: kNext, dr: S.room.round, dpos: pt });
+  toast('Decoy set. Your next ping will show that spot.'); say('Decoy set.');
+  render();
+}
+/* proof-of-tag: how far apart are we, and is that close enough? */
+function tagGap(id) {
+  const R = S.room.settings.range | 0; if (!R) return null;
+  const p = S.players[id];
+  if (!S.loc) return { ok: false, why: 'waiting for your GPS' };
+  if (!p?.loc || !fresh(p)) return { ok: true, why: 'can\u2019t check distance' };
+  const d = dist([S.loc.lat, S.loc.lng], [p.loc.lat, p.loc.lng]);
+  const allow = R + Math.min(40, ((S.loc.acc || 20) + (p.loc.acc || 20)) / 2);
+  return { ok: d <= allow, d, why: Math.round(d) + ' m away' };
 }
 const center = () => isPoly() ? centroid(S.room.settings.poly) : (S.room?.settings?.center || (S.loc ? [S.loc.lat, S.loc.lng] : null));
 const outside = pos => {
@@ -316,7 +537,7 @@ function seen(p) {
   if (n < T().hunt) return null;
   if (my === 'h' && live && outside(live)) return { kind: 'live', pos: live, out: true };
   if ((my === 'h') || (my === 'r' && mode().twoWay)) {
-    if (p.pr === r.round && p.pl) return { kind: 'ping', pos: p.pl, age: n - p.pt, fog: their === 'r' ? mode().fog || 0 : 0 };
+    if (p.pr === r.round && p.pl) return { kind: 'ping', pos: p.pl, age: n - p.pt, fog: their === 'r' ? mode().fog || 0 : 0, ghost: p.pgk != null && p.pgk === p.pk };
   }
   return null;
 }
@@ -353,13 +574,25 @@ function beep(freq = 660, dur = .18) {
   o.type = 'square'; o.frequency.value = freq; g.gain.setValueAtTime(.08, t); g.gain.exponentialRampToValueAtTime(.0001, t + dur);
   o.connect(g).connect(actx.destination); o.start(t); o.stop(t + dur);
 }
+/* spoken announcements (per phone; uses the iPhone's built-in voice) */
+const voiceOn = () => LS.get('prowl.voice', true);
+let voiceReady = false;
+function say(text) {
+  if (!voiceOn() || !('speechSynthesis' in window)) return;
+  try { const u = new SpeechSynthesisUtterance(text); u.rate = 1.05; u.lang = 'en-US'; speechSynthesis.speak(u); } catch {}
+}
+addEventListener('pointerdown', () => {   // iOS only lets a page speak after a tap: say nothing once to unlock it
+  if (voiceReady || !('speechSynthesis' in window)) return;
+  voiceReady = true; try { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u); } catch {}
+}, { capture: true });
+function setVoice(on) { LS.set('prowl.voice', on); render(); toast(on ? 'Voice announcements on' : 'Voice announcements off'); if (on) say('Voice on'); }
 let toastT;
 function toast(msg, cls = '') {
   const el = $('#toast'); el.textContent = msg; el.className = 'show ' + cls;
   clearTimeout(toastT); toastT = setTimeout(() => { el.className = cls; }, 3800);
 }
 function modal({ title, body = '', actions = [] }) {
-  $('#m-title').textContent = title; $('#m-body').innerHTML = body;
+  $('#m-title').textContent = title; $('#m-body').innerHTML = body; $('#m-body').onclick = null;
   const act = $('#m-act'); act.innerHTML = '';
   for (const a of actions) {
     const b = document.createElement('button'); b.type = 'button'; b.textContent = a.label; b.className = a.cls || 'btn';
@@ -428,7 +661,12 @@ const zonePolyNext = L.polygon([], { color: '#ffd400', weight: 2, dashArray: '6 
 const fogs = {};
 map.on('click', e => {
   const pt = [+e.latlng.lat.toFixed(6), +e.latlng.lng.toFixed(6)];
-  if (S.view === 'edit') { if (S.editShape === 'draw') { S.draft.push(pt); render(); } return; }
+  if (S.view === 'edit') {
+    if (S.editShape === 'draw') { S.draft.push(pt); render(); }
+    if (S.editShape === 'cps') { if (S.draft.length >= CP_MAX) toast(`Up to ${CP_MAX} checkpoints`); else { S.draft.push(pt); render(); } }
+    return;
+  }
+  if (S.view === 'game' && S.picking?.k === 'decoy') return placeDecoy(pt);
   if (S.view === 'lobby' && isHost()) { if (isPoly()) toast('Tap Edit border to change the zone'); else setSetting('center', pt); }
 });
 
@@ -446,24 +684,26 @@ function openEditor(shape, pts, follow = false) {
 }
 function closeEditor() { S.editing = false; edLine.remove(); edMk.forEach(m => m.remove()); edMk = []; render(); }
 function drawEdit() {
-  const d = S.draft, draw = S.editShape === 'draw';
-  edLine.setLatLngs(d).addTo(map);
+  const d = S.draft, cps = S.editShape === 'cps', draw = S.editShape === 'draw' || cps;
+  if (cps) edLine.remove(); else edLine.setLatLngs(d).addTo(map);
   if (edMk.length !== d.length) {
     edMk.forEach(m => m.remove());
     edMk = d.map((p, i) => {
-      const m = L.marker(p, { draggable: true, keyboard: false, icon: L.divIcon({ className: 'vtx', html: '<i></i>', iconSize: [30, 30], iconAnchor: [15, 15] }) }).addTo(map);
+      const m = L.marker(p, { draggable: true, keyboard: false, icon: L.divIcon({ className: cps ? 'vtx cpv' : 'vtx', html: `<i>${cps ? i + 1 : ''}</i>`, iconSize: [30, 30], iconAnchor: [15, 15] }) }).addTo(map);
       m.on('drag', e => { S.sqFollow = false; const ll = e.target.getLatLng(); S.draft[i] = [+ll.lat.toFixed(6), +ll.lng.toFixed(6)]; edLine.setLatLngs(S.draft); });
       return m;
     });
   } else edMk.forEach((m, i) => m.setLatLng(d[i]));
-  $('#e-title').textContent = draw ? 'Draw your border' : 'Adjust your square';
-  $('#e-hint').textContent = draw
+  $('#e-title').textContent = cps ? 'Place checkpoints' : draw ? 'Draw your border' : 'Adjust your square';
+  $('#e-hint').textContent = cps
+    ? (d.length ? `${d.length} checkpoint${d.length === 1 ? '' : 's'}. Tap to add more (3 to 6 works well), drag to move. Keep them inside the zone.` : 'Tap the map to drop checkpoints inside your zone. Runners have to reach every one.')
+    : draw
     ? (d.length < 3 ? `Tap the map to drop corners around your play area (${d.length} so far, need at least 3).` : `${d.length} corners. Tap to add more, or drag any corner to move it.`)
     : S.sqFollow ? 'Turn the map with the slider so the streets run straight up. The square turns with it. Then drag corners to fine-tune.'
     : 'Drag the corners to line the border up with streets, fences or paths.';
   $('#e-undo').hidden = !draw; $('#e-clear').hidden = !draw;
   $('#e-undo').disabled = !d.length; $('#e-clear').disabled = !d.length;
-  $('#e-save').disabled = d.length < 3;
+  $('#e-save').disabled = d.length < (cps ? 1 : 3);
 }
 function circlePts(c, r) {
   const pts = [], k = 111320, cos = Math.cos(c[0] * Math.PI / 180);
@@ -472,8 +712,8 @@ function circlePts(c, r) {
 }
 function drawZone() {
   const r = S.room, c = r && center();
-  if (!c || S.view === 'home' || S.view === 'wait' || S.view === 'edit') { zoneMask.setLatLngs([]); zoneNow.remove(); zoneNext.remove(); zonePolyNow.remove(); zonePolyNext.remove(); return; }
-  const world = [[85, -180], [85, 180], [-85, 180], [-85, -180]], n = now();
+  if (!c || S.view === 'home' || S.view === 'wait' || (S.view === 'edit' && S.editShape !== 'cps')) { zoneMask.setLatLngs([]); zoneNow.remove(); zoneNext.remove(); zonePolyNow.remove(); zonePolyNext.remove(); return; }
+  const world = [[85, -180], [85, 180], [-85, 180], [-85, -180]], n = S.replay ? S.room.startAt + S.replay.t : now();
   if (isPoly()) {
     zoneNow.remove(); zoneNext.remove();
     const f = scaleAt(n), nf = nextScale(n), cur = polyAt(f);
@@ -489,7 +729,7 @@ function drawZone() {
   if (nx < rad - 1 && !outcome()) zoneNext.setLatLng(c).setRadius(nx).addTo(map); else zoneNext.remove();
 }
 function drawPlayers() {
-  const show = S.view === 'lobby' || S.view === 'edit' || S.view === 'game' || S.view === 'over';
+  const show = !S.replay && (S.view === 'lobby' || S.view === 'edit' || S.view === 'game' || S.view === 'over');
   const list = show ? (S.room?.phase === 'lobby' ? lobbyPlayers() : gamePlayers()) : [];
   const keep = new Set();
   for (const p of list) {
@@ -497,7 +737,7 @@ function drawPlayers() {
     keep.add(p.id);
     const role = roleOf(p.id);
     const cls = ['pin', role, v.kind === 'me' ? 'me' : '', v.kind === 'ping' ? 'ping' : '', v.out ? 'out' : ''].join(' ') + (role === 'r' ? tcls(p.id) : '');
-    const label = v.kind === 'me' ? 'You' : v.kind === 'ping' ? `${p.name} \u00b7 ${ago(v.age)}` : v.out ? `${p.name} \u00b7 outside zone` : p.name;
+    const label = v.kind === 'me' ? 'You' : v.kind === 'ping' ? `${p.name} \u00b7 ${ago(v.age)}${v.ghost ? ' \u00b7 ghosted' : ''}` : v.out ? `${p.name} \u00b7 outside zone` : p.name;
     const html = `<div class="${cls}">${esc(initials(p.name))}<span class="plabel">${esc(label)}</span></div>`;
     let m = S.mk[p.id];
     if (!m) { m = S.mk[p.id] = L.marker(v.pos, { icon: L.divIcon({ className: 'pinw', html, iconSize: [34, 34], iconAnchor: [17, 17] }), zIndexOffset: v.kind === 'me' ? 1000 : 0, keyboard: false }).addTo(map); m._h = html; }
@@ -507,6 +747,17 @@ function drawPlayers() {
   }
   for (const id of Object.keys(S.mk)) if (!keep.has(id)) { S.mk[id].remove(); delete S.mk[id]; }
   for (const id of Object.keys(fogs)) if (!keep.has(id)) { fogs[id].remove(); delete fogs[id]; }
+}
+const cpMk = [];
+function drawCps() {
+  const r = S.room, list = r && mode().cps && ['lobby', 'game', 'over'].includes(S.view) ? (r.settings.cps || []) : [];
+  while (cpMk.length > list.length) cpMk.pop().remove();
+  list.forEach((c, i) => {
+    const got = S.cpd[i] && (!S.replay || S.cpd[i].at <= S.room.startAt + S.replay.t) ? S.cpd[i] : null, holding = S.hold[i];
+    const html = `<div class="cp${got ? ' got' : ''}${holding ? ' hold' : ''}">${got ? '\u2713' : i + 1}<span class="plabel">${got ? esc(got.by === S.me ? 'You' : nameOf(got.by)) : 'Checkpoint ' + (i + 1)}</span></div>`;
+    if (!cpMk[i]) { cpMk[i] = L.marker(c, { icon: L.divIcon({ className: 'pinw', html, iconSize: [36, 36], iconAnchor: [18, 18] }), keyboard: false, interactive: false, zIndexOffset: -100 }).addTo(map); cpMk[i]._h = html; }
+    else { cpMk[i].setLatLng(c); if (cpMk[i]._h !== html) { cpMk[i].setIcon(L.divIcon({ className: 'pinw', html, iconSize: [36, 36], iconAnchor: [18, 18] })); cpMk[i]._h = html; } }
+  });
 }
 /* Zoom to show these points in the visible part of the map, taking the map's turn into account. */
 function fitPts(pts, padTop, padBottom, maxZoom = 18, room = 1) {
@@ -530,6 +781,65 @@ function fitZone() {
   fitPts(isPoly() ? polyAt(scaleAt(now())) : circlePts(c, radiusAt(now())), top, bottom);
 }
 
+/* ---------- replay ---------- */
+const rpLayer = L.layerGroup();
+function openReplay() {
+  const r = S.room, o = outcome();
+  const ids = Object.keys(r.roles || {}).filter(id => trackOf(id)?.p.length);
+  if (!ids.length) return toast('No paths were recorded this round');
+  const len = Math.max(1000, (o?.at || now()) - r.startAt);
+  const R = S.replay = { t: 0, len, play: true, speed: 1, last: performance.now(), lines: {}, dots: {}, xs: [] };
+  rpLayer.clearLayers().addTo(map);
+  const css = getComputedStyle(document.documentElement), col = id => {
+    if (r.roles[id] === 'h') return css.getPropertyValue('--h').trim();
+    const n = mode().squads ? squadOf(id) : null; return n != null ? css.getPropertyValue('--t' + n).trim() || '#2fc4ff' : css.getPropertyValue('--r').trim();
+  };
+  for (const id of ids) {
+    const tr = trackOf(id), all = tr.p.map(q => [q[1] / 1e5, q[2] / 1e5]);
+    L.polyline(all, { color: col(id), weight: 2, opacity: .25, interactive: false }).addTo(rpLayer);
+    R.lines[id] = L.polyline([], { color: col(id), weight: 4, opacity: .9, interactive: false }).addTo(rpLayer);
+    const role = r.roles[id], html = `<div class="pin ${role}${role === 'r' ? tcls(id) : ''}">${esc(initials(nameOf(id)))}<span class="plabel">${esc(nameOf(id))}</span></div>`;
+    R.dots[id] = L.marker(all[0], { icon: L.divIcon({ className: 'pinw', html, iconSize: [34, 34], iconAnchor: [17, 17] }), keyboard: false, interactive: false });
+  }
+  for (const [id, c] of Object.entries(S.caught)) {
+    const tr = trackOf(id), pos = tr && posAt(tr, c.at - r.startAt);
+    if (pos) R.xs.push({ at: c.at - r.startAt, m: L.marker(pos, { icon: L.divIcon({ className: 'pinw', html: `<div class="rpx">\u2715<span class="plabel">${esc(nameOf(id))} caught</span></div>`, iconSize: [28, 28], iconAnchor: [14, 14] }), keyboard: false, interactive: false }) });
+  }
+  $('#rp-legend').innerHTML = ids.map(id => `<span><i style="background:${col(id)}"></i>${esc(nameOf(id))}</span>`).join('');
+  render();
+  setTimeout(() => { map.invalidateSize(); const pts = ids.flatMap(id => trackOf(id).p.map(q => [q[1] / 1e5, q[2] / 1e5])); fitPts(pts, 90, 150); }, 60);
+  requestAnimationFrame(rpLoop);
+}
+function rpLoop(ts) {
+  const R = S.replay; if (!R || !R.play) return;
+  R.t = Math.min(R.len, R.t + (ts - R.last) * R.speed * R.len / 40000);   // the whole hunt plays in about 40 s at 1x
+  R.last = ts;
+  if (R.t >= R.len) R.play = false;
+  draw();
+  if (R.play) requestAnimationFrame(rpLoop);
+}
+function drawReplay() {
+  const R = S.replay, r = S.room, t = T();
+  for (const id of Object.keys(R.dots)) {
+    const tr = trackOf(id), sec = R.t / 1000, pos = posAt(tr, R.t);
+    R.lines[id].setLatLngs(tr.p.filter(q => q[0] <= sec).map(q => [q[1] / 1e5, q[2] / 1e5]).concat(pos ? [pos] : []));
+    const c = S.caught[id], gone = c && !mode().convert && c.at - r.startAt < R.t;
+    if (pos && !gone) { R.dots[id].setLatLng(pos); if (!rpLayer.hasLayer(R.dots[id])) R.dots[id].addTo(rpLayer); }
+    else if (rpLayer.hasLayer(R.dots[id])) R.dots[id].remove();
+  }
+  for (const x of R.xs) { if (x.at <= R.t) { if (!rpLayer.hasLayer(x.m)) x.m.addTo(rpLayer); } else if (rpLayer.hasLayer(x.m)) x.m.remove(); }
+  const abs = r.startAt + R.t;
+  $('#rp-time').textContent = abs < t.hunt ? 'Head start ' + fmt(abs - r.startAt) : fmt(abs - t.hunt) + ' into the hunt';
+  $('#rp-play').textContent = R.play ? 'Pause' : R.t >= R.len ? 'Replay' : 'Play';
+  $('#rp-speed').textContent = R.speed + 'x';
+  const sl = $('#rp-slider'); if (document.activeElement !== sl || R.play) sl.value = Math.round(R.t / R.len * 1000);
+}
+function closeReplay() {
+  if (!S.replay) return;
+  S.replay = null; rpLayer.clearLayers(); rpLayer.remove();
+  render(); setTimeout(fitZone, 60);
+}
+
 /* ---------- rendering ---------- */
 let rq = false;
 function render() { if (!rq) { rq = true; requestAnimationFrame(() => { rq = false; draw(); }); } }
@@ -550,12 +860,17 @@ function draw() {
     keepAwake(v === 'game');
   }
   if (S.pocket && v !== 'game') pocket(false);
+  if (v !== 'game') $('#count').hidden = true;
   if (v === 'home') drawHome();
   if (v === 'lobby') drawLobby();
   if (v === 'edit') drawEdit();
   if (v === 'game') drawGame();
-  if (v === 'over') drawOver();
-  drawZone(); drawPlayers(); syncCompass();
+  if (v === 'over') { drawOver(); recordStats(); }
+  if (S.replay && v !== 'over') closeReplay();
+  $('#over').hidden = v !== 'over' || !!S.replay;
+  $('#replay').hidden = !S.replay;
+  if (S.replay) drawReplay();
+  drawZone(); drawPlayers(); drawCps(); syncCompass();
 }
 function drawHome() {
   const inst = $('#h-install');
@@ -569,13 +884,20 @@ function playerRow(p, extra) {
 function drawLobby() {
   const r = S.room, host = isHost(), ps = lobbyPlayers();
   $('#l-code').textContent = S.code;
-  $('#l-count').textContent = ps.length;
+  const others = ps.filter(p => p.id !== r.host), nReady = others.filter(p => p.ready === r.round).length;
+  $('#l-count').textContent = ps.length + (others.length ? ` \u00b7 ${nReady} of ${others.length} ready` : '');
+  const meReady = S.players[S.me]?.ready === r.round;
+  $('#l-ready').textContent = meReady ? 'Ready \u2713  (tap to undo)' : 'I\u2019m ready';
+  $('#l-ready').className = 'btn big ' + (meReady ? 'readyon' : 'primary'); $('#l-ready').hidden = host;
+  $('#l-voice').textContent = 'Voice: ' + (voiceOn() ? 'on' : 'off');
   $('#l-locwarn').hidden = !S.locErr; $('#l-locwarn').textContent = S.locErr || '';
   const hostRec = S.players[r.host];
   $('#l-takeover').hidden = host || (hostRec && now() - hostRec.t < 75000 && !hostRec.left);
   $('#l-players').innerHTML = ps.map(p => {
     const role = roleOf(p.id);
-    const status = p.loc ? `<span>Location on${p.loc.acc ? ' \u00b7 \u00b1' + p.loc.acc + ' m' : ''}</span>` : '<span class="bad">No location yet</span>';
+    const rdy = p.id === r.host ? 'Starts the hunt' : p.ready === r.round ? '<b class="ok">Ready</b>' : '<span class="mut">Not ready</span>';
+    const gps = !p.loc ? ' \u00b7 <span class="bad">no location yet</span>' : p.loc.acc > 40 ? ` \u00b7 <span class="bad">weak GPS (\u00b1${p.loc.acc} m)</span>` : ` \u00b7 GPS \u00b1${p.loc.acc || '?'} m`;
+    const status = `<span>${rdy}${gps}</span>`;
     let chip = `<button class="chip ${role}" data-role="${esc(p.id)}" ${host ? '' : 'disabled'} aria-label="Role for ${esc(p.name)}">${role === 'h' ? 'Hunter' : 'Runner'}</button>`;
     if (role === 'r' && mode().squads) {
       const n = squadOf(p.id);
@@ -595,7 +917,15 @@ function drawLobby() {
     `<button class="opt ${shape === k ? 'on' : ''}" data-set="shape" data-val="${k}" ${dis}>${l}</button>`).join('')}</div></div>`;
   const optHtml = shapeHtml + OPTS.filter(o => (!o.only || o.only === s.mode) && (!o.shapes || o.shapes.includes(shape))).map(o => `<div class="setting"><small>${o.label}</small><div class="opts">${o.vals.map(x =>
     `<button class="opt ${(s[o.k] ?? DEFAULTS[o.k]) === x ? 'on' : ''}" data-set="${o.k}" data-val="${x}" ${dis}>${o.lab ? o.lab(x) : o.unit === 'm' ? mLabel(x) : x + ' ' + o.unit}</button>`).join('')}</div></div>`).join('');
-  const html = modeHtml + optHtml;
+  const pw = { ...DEFAULTS.pw, ...(s.pw || {}) };
+  const seg = (k, vals, cur, lab) => `<div class="opts">${vals.map(x => `<button class="opt ${cur === x ? 'on' : ''}" data-set="${k}" data-val="${x}" ${dis}>${lab(x)}</button>`).join('')}</div>`;
+  const extraHtml =
+    `<div class="setting"><small>Final frenzy</small><p class="sdesc">Last 5 minutes: pings every 30 seconds and the zone jumps to its final size.</p>${seg('frenzy', [0, 1], s.frenzy ? 1 : 0, x => x ? 'On' : 'Off')}</div>` +
+    `<div class="setting"><small>Catch range</small><p class="sdesc">A catch only counts if the two phones are this close.</p>${seg('range', [0, 20, 35, 50], s.range | 0, x => x ? x + ' m' : 'Off')}</div>` +
+    `<div class="setting"><small>Power-ups</small><p class="sdesc">One-time abilities for each player.</p>${seg('pw.on', [0, 1], pw.on ? 1 : 0, x => x ? 'On' : 'Off')}` +
+    (pw.on ? `<div class="pwgrid">${Object.entries(POWERS).map(([k, P]) => `<button class="mode pwopt ${pw[k] ? 'on' : ''}" data-set="pw.${k}" data-val="toggle" ${dis} aria-pressed="${pw[k] ? 'true' : 'false'}"><b>${P.name} <em class="${P.side}">${P.side === 'r' ? 'Runners' : 'Hunters'}</em></b><span>${P.desc}</span></button>`).join('')}</div>` +
+      `<small class="sub">Uses of each power</small>${seg('pw.uses', [1, 2, 3], pw.uses, x => x + (x === 1 ? ' use' : ' uses'))}` : '') + `</div>`;
+  const html = modeHtml + optHtml + extraHtml;
   if ($('#l-settings')._h !== html) { $('#l-settings').innerHTML = html; $('#l-settings')._h = html; }
   const poly = shape !== 'circle';
   $('#l-zlabel').textContent = poly ? 'Zone border' : 'Zone center';
@@ -606,6 +936,10 @@ function drawLobby() {
   $('#l-editzone').hidden = !host || !poly;
   $('#l-editzone').textContent = isPoly() ? 'Edit border' : 'Draw border';
   $('#l-start').hidden = !host; $('#l-wait').hidden = host;
+  $('#l-cprow').hidden = !mode().cps;
+  const ncp = (s.cps || []).length;
+  $('#l-cpinfo').textContent = ncp ? `${ncp} placed` : (host ? 'None yet. Tap Place checkpoints.' : 'The host is placing them');
+  $('#l-cpedit').hidden = !host;
   if (shape === 'circle' && s.r1 >= s.r0) { $('#l-err').hidden = false; $('#l-err').textContent = 'The final zone is as big as the starting zone, so it won\u2019t shrink.'; }
   else if ($('#l-err').dataset.sticky !== '1') $('#l-err').hidden = true;
 }
@@ -616,9 +950,23 @@ function drawGame() {
   roleEl.className = 'role ' + my + (mySq != null ? ' t' + mySq : '');
   roleEl.innerHTML = `<small>${mySq != null ? esc(sqName(mySq)) : 'You are'}</small>${my === 'h' ? 'Hunter' : my === 'r' ? 'Runner' : 'Out'}`;
   const pre = n < t.hunt;
+  // 3-2-1 countdown overlay
+  const cd = t.start - n, cEl = $('#count');
+  cEl.hidden = cd <= -1200;
+  if (!cEl.hidden) {
+    const c = Math.min(3, Math.ceil(cd / 1000)), key = r.round + ':' + (cd > 0 ? c : 'go');
+    if (S.cdSaid !== key && (cd > 0 ? cd <= 3000 : cd > -800)) {   // say each number once
+      S.cdSaid = key;
+      if (cd > 0) { say(String(c)); beep(660, .12); } else { say(my === 'h' ? 'Go. Hunters, stay put.' : my === 'r' ? 'Go! Run!' : 'Go!'); beep(880, .3); }
+    }
+    setTimeout(render, 150);   // redraw quickly while the countdown is up
+    $('#count-n').textContent = cd > 0 ? c : 'Go!';
+    $('#count-s').textContent = my === 'h' ? 'You\u2019re a hunter. Stay put during the head start.' : my === 'r' ? 'You\u2019re a runner. Get ready to run.' : '';
+  }
+  $('#g-voice').textContent = 'Voice: ' + (voiceOn() ? 'on' : 'off');
   $('#g-phase').textContent = pre ? (my === 'h' ? 'Released in' : 'Head start') : 'Hunt ends in';
   $('#g-time').textContent = fmt((pre ? t.hunt : t.end) - n);
-  const nextP = pre ? t.hunt : t.hunt + (pingIdx(n) + 1) * t.every;
+  const nextP = pre ? t.hunt : (nextPingAt(n) ?? t.end);
   const pingEl = $('#g-ping');
   pingEl.textContent = nextP < t.end ? fmt(nextP - n) : '\u2014';
   pingEl.classList.toggle('hot', nextP - n <= 30000 && nextP < t.end);
@@ -635,13 +983,38 @@ function drawGame() {
     ? 'Zone ' + Math.round(scaleAt(n) * 100) + '%' + (nextScale(n) < scaleAt(n) - .001 ? ' \u2192 ' + Math.round(nextScale(n) * 100) + '%' : '')
     : 'Zone ' + mLabel(radiusAt(n)) + (nextRadius(n) < radiusAt(n) - 1 ? ' \u2192 ' + mLabel(nextRadius(n)) : '');
 
+  // checkpoints tally
+  const cpEl = $('#g-cps');
+  cpEl.hidden = !M.cps;
+  if (M.cps) cpEl.textContent = `Checkpoints ${Object.keys(S.cpd).length}/${(r.settings.cps || []).length}`;
+  // power-ups
+  const pw = pwSet(), mine = pw.on && my !== 'x' ? Object.keys(POWERS).filter(k => pw[k] && POWERS[k].side === my) : [];
+  const meRec = S.players[S.me] || {}, kNext = pre ? 0 : pingIdx(n) + 1;
+  const pwHtml = mine.map(k => {
+    const left = pwLeft(k);
+    const armed = (k === 'ghost' && meRec.gr === r.round && meRec.gk === kNext) || (k === 'decoy' && meRec.dr === r.round && meRec.dk === kNext) || (k === 'decoy' && S.picking) || (k === 'sniff' && S.sniffUntil > n);
+    const locked = n < t.start || ((k === 'radar' || k === 'sniff') && pre);
+    return `<button class="pwb ${POWERS[k].side}${armed ? ' armed' : ''}" data-pw="${k}" ${left <= 0 || locked || armed ? 'disabled' : ''}><b>${POWERS[k].name}</b><span>${armed ? 'Active' : left > 0 ? left + ' left' : 'Used'}</span></button>`;
+  }).join('');
+  const pwEl = $('#g-powers'); pwEl.hidden = !mine.length;
+  if (pwEl._h !== pwHtml) { pwEl.innerHTML = pwHtml; pwEl._h = pwHtml; }
+
   // alerts
   let alert = null, cls = '';
+  const holdI = Object.keys(S.hold)[0];
   if (S.locErr) { alert = S.locErr; cls = 'info'; }
-  else if (S.loc && my !== 'x' && outside([S.loc.lat, S.loc.lng])) {
+  else if (S.picking) { alert = 'Tap the map where you want your decoy ping to show.'; cls = 'info'; }
+  else if (holdI != null) { alert = `Capturing checkpoint ${+holdI + 1}\u2026 stay here ${Math.max(0, Math.ceil((CP_HOLD - (n - S.hold[holdI])) / 1000))} s`; cls = 'info'; }
+  else if (S.sniffUntil > n) {
+    const rs = initialRunners().filter(id => !S.caught[id]).map(id => S.players[id]).filter(p => p?.loc && fresh(p) && S.loc);
+    const d = rs.length ? Math.min(...rs.map(p => dist([S.loc.lat, S.loc.lng], [p.loc.lat, p.loc.lng]))) : null;
+    alert = d == null ? 'Sniff: can\u2019t pick up any runners right now.' : `Sniff: nearest runner is about ${d < 100 ? Math.max(10, Math.round(d / 10) * 10) : Math.round(d / 25) * 25} m away.`;
+    cls = 'info';
+  }
+  if (!alert && S.loc && my !== 'x' && outside([S.loc.lat, S.loc.lng])) {
     alert = my === 'r' ? 'You\u2019re outside the zone. Hunters can see you live. Get back in!' : 'You\u2019re outside the zone. Head back in.';
-    if (n - S.outBeep > 12000) { S.outBeep = n; beep(220, .35); }
-  } else if (pre) {
+    if (n - S.outBeep > 12000) { S.outBeep = n; beep(220, .35); if (n - (S.outSaid || 0) > 25000) { S.outSaid = n; say('You are outside the zone.'); } }
+  } else if (!alert && pre) {
     alert = my === 'h' ? 'Stay where you are and let the runners get away.' : my === 'r' ? 'Run! Get away from the hunters and find a hiding spot.' : null; cls = 'info';
   }
   const al = $('#g-alert'); al.hidden = !alert; al.textContent = alert || ''; al.className = 'alert ' + cls;
@@ -681,6 +1054,12 @@ function drawOver() {
   $('#o-title').textContent = o.winner === 'h' ? 'The hunters win' : o.winner === 'r' ? 'The runners win' : 'Hunt ended';
   $('#o-sub').textContent = o.winner === 'h' ? `Every runner was caught, ${fmt(o.at - t.hunt)} into the hunt.`
     : o.winner === 'r' ? `${safe.length} runner${safe.length === 1 ? '' : 's'} made it to the end.` : 'The host ended the hunt early.';
+  if (mode().cps && o.winner !== 'none') {
+    const total = (r.settings.cps || []).length, got = Object.keys(S.cpd).length;
+    $('#o-title').textContent = o.winner === 'r' ? 'The runners win' : 'The hunters win';
+    $('#o-sub').textContent = o.winner === 'r' ? `All ${total} checkpoints captured, ${fmt(o.at - t.hunt)} into the hunt.`
+      : o.timeUp ? `Time ran out with ${got} of ${total} checkpoints captured.` : `Every runner was caught. ${got} of ${total} checkpoints captured.`;
+  }
   if (mode().squads && o.winner !== 'none') {
     const st = squadStandings(), top = st[0];
     if (top) {
@@ -696,7 +1075,9 @@ function drawOver() {
   const rows = runners.map(id => {
     const p = S.players[id] || { id, name: 'Player' }, c = S.caught[id];
     const sq = mode().squads ? sqName(squadOf(id)) + ' \u00b7 ' : '';
-    return { p, sort: c ? c.at : 9e15, st: c ? `${sq}Runner \u00b7 lasted ${fmt(c.at - t.hunt)}${c.by && c.by !== id ? ', caught by ' + esc(nameOf(c.by)) : ''}` : `${sq}Runner \u00b7 never caught` };
+    const ncp = mode().cps ? Object.values(S.cpd).filter(x => x.by === id).length : 0;
+    const cpx = mode().cps ? ` \u00b7 ${ncp} checkpoint${ncp === 1 ? '' : 's'}` : '';
+    return { p, sort: c ? c.at : 9e15, st: c ? `${sq}Runner${cpx} \u00b7 lasted ${fmt(c.at - t.hunt)}${c.by && c.by !== id ? ', caught by ' + esc(nameOf(c.by)) : ''}` : `${sq}Runner${cpx} \u00b7 never caught` };
   }).sort((a, b) => b.sort - a.sort);
   const hs = Object.keys(r.roles || {}).filter(id => r.roles[id] === 'h').map(id => ({ p: S.players[id] || { id, name: 'Player' }, st: `Hunter \u00b7 ${byCatches[id] || 0} catch${byCatches[id] === 1 ? '' : 'es'}` }));
   const html = [...rows, ...hs].map(x => `<li><div class="av ${r.roles[x.p.id]}${r.roles[x.p.id] === 'r' ? tcls(x.p.id) : ''}">${esc(initials(x.p.name))}</div><div class="pinfo"><b>${esc(x.p.name)}</b><span>${x.st}</span></div></li>`).join('');
@@ -712,29 +1093,60 @@ function tick() {
   const n = now();
   if (n - S.lastPub > 10000) pubMe({});
   const r = S.room;
+  if (r && r.phase === 'over' && S.trackRound === r.round && S.trFinal !== r.round) { S.trFinal = r.round; pubTrack(); }
   if (r && r.phase === 'live') {
     const t = T(), o = outcome();
+    if (n >= t.start && !o) recordTrack(n);
+    else if (o && S.trFinal !== r.round && S.trackRound === r.round) { S.trFinal = r.round; pubTrack(); }
     if (o) { if (isHost() && r.phase !== 'over') pubState({ phase: 'over', winner: o.winner, overAt: o.at }); }
     else if (n >= t.hunt) {
       const k = pingIdx(n), key = r.round + ':' + k;
       if (S.lastPing !== key) { const first = S.lastPing == null; S.lastPing = key; doPing(k, first); }
-      const next = t.hunt + (k + 1) * t.every, wkey = r.round + ':' + (k + 1);
-      if (next < t.end && next - n <= 30000 && next - n > 25000 && S.warned !== wkey && roleOf(S.me) === 'r') { S.warned = wkey; toast('Ping in 30 seconds'); beep(880, .1); }
+      const next = nextPingAt(n), wkey = r.round + ':' + (k + 1);
+      if (next && (!t.fs || next < t.fs) && next - n <= 30000 && next - n > 25000 && S.warned !== wkey && roleOf(S.me) === 'r') { S.warned = wkey; toast('Ping in 30 seconds'); beep(880, .1); say('Ping in 30 seconds'); }
+      if (t.fs && n >= t.fs && S.frenzyAnn !== r.round) {
+        S.frenzyAnn = r.round;
+        if (n - t.fs < 15000) { toast('Final frenzy! Pings every 30 seconds.', 'h'); beep(990, .5); say('Final frenzy! Pings every 30 seconds, and the zone is at its smallest.'); }
+      }
     }
+    if (mode().cps && n >= t.hunt && !o && roleOf(S.me) === 'r' && S.loc) {   // hold a checkpoint to capture it
+      (r.settings.cps || []).forEach((c, i) => {
+        if (S.cpd[i]) { delete S.hold[i]; return; }
+        const inside = dist([S.loc.lat, S.loc.lng], c) <= CP_R + Math.min(20, (S.loc.acc || 10) / 2);
+        if (!inside) { delete S.hold[i]; return; }
+        S.hold[i] ||= n;
+        if (n - S.hold[i] >= CP_HOLD) {
+          delete S.hold[i];
+          const ev = { k: 'cp', eid: rid(10), i, by: S.me, at: n, round: r.round };
+          const mine = (S.players[S.me]?.cps || []).filter(x => x.round === r.round);
+          pubMe({ cps: [...mine, { i, at: n, round: r.round }] }); pub('e', ev, false); onEvent(ev);
+        }
+      });
+    }
+    if (S.picking && n > S.picking.until) S.picking = null;
   }
   render();
 }
 function doPing(k, first) {
   const role = roleOf(S.me), M = mode();
+  const me = S.players[S.me] || {}, rd = S.room.round;
+  if (role === 'r' && me.gr === rd && me.gk === k) {   // Ghost: skip this ping, hunters keep the old one
+    pubMe({ pk: k, pr: rd, pgk: k, ...(me.plr === rd ? {} : { pl: null }) });   // no earlier ping this round: show nothing
+    if (!first) { toast('Ghost! You vanished from this ping.'); beep(440, .2); say('Ghost. You vanished from this ping.'); }
+    return;
+  }
   if (S.loc && role !== 'x') {
     let pl = [S.loc.lat, S.loc.lng];
+    if (role === 'r' && me.dr === rd && me.dk === k && me.dpos) pl = me.dpos;   // Decoy
     if (M.fog && role === 'r') pl = fuzz(pl, M.fog * 0.85);
-    pubMe({ pk: k, pr: S.room.round, pl, pt: now() });
+    pubMe({ pk: k, pr: rd, pl, plr: rd, pt: now(), pgk: null });
   }
-  if (first && now() - (T().hunt + k * T().every) > 15000) return;   // reopened the app mid-interval: no fanfare
-  if (k === 0) { toast(role === 'h' ? 'Go! The hunt is on.' : 'The hunters are out. First ping!', 'h'); beep(440, .4); return; }
+  if (first && now() - (T().pings[k] ?? 0) > 15000) return;   // reopened the app mid-interval: no fanfare
+  if (k === 0) { toast(role === 'h' ? 'Go! The hunt is on.' : 'The hunters are out. First ping!', 'h'); beep(440, .4); say(role === 'h' ? 'The hunt is on. Go get them.' : 'The hunters are out. First ping.'); return; }
+  const frenzy = T().fs && T().pings[k] >= T().fs;
   toast(role === 'r' ? 'Ping! The hunters just saw where you are.' : role === 'h' ? (M.twoWay ? 'Ping! Runners updated, and they can see you.' : 'Ping! Runner locations updated.') : 'Ping!');
   beep(role === 'r' ? 880 : 660, .25);
+  if (!frenzy || k % 2 === 0) say(role === 'r' ? 'Ping. The hunters can see you.' : role === 'h' ? 'Ping. Runner locations updated.' : 'Ping.');
 }
 
 /* ---------- actions ---------- */
@@ -787,12 +1199,22 @@ function setSetting(k, v) {
     const c = isPoly() ? centroid(cur.poly) : cur.center || (S.loc ? [S.loc.lat, S.loc.lng] : null);
     if (c) { pubState({ settings: { ...cur, sq: v, poly: squarePts(c, v, cur.sqRot || 0) } }); setTimeout(fitZone, 50); return; }
   }
+  if (k.startsWith('pw.')) {
+    const f = k.slice(3), pw = { ...DEFAULTS.pw, ...(cur.pw || {}) };
+    pw[f] = v === 'toggle' ? (pw[f] ? 0 : 1) : v;
+    return pubState({ settings: { ...cur, pw } });
+  }
   const s = { ...cur, [k]: v };
   if (k === 'r0' && s.r1 >= v) s.r1 = OPTS[4].vals.filter(x => x < v).pop() || s.r1;
   pubState({ settings: s });
   if (k === 'center' || k === 'shape') setTimeout(fitZone, 50);
 }
 function saveBorder() {
+  if (S.editShape === 'cps') {
+    if (!S.draft.length) return toast('Place at least one checkpoint');
+    pubState({ settings: { ...S.room.settings, cps: S.draft.map(p => [+p[0].toFixed(6), +p[1].toFixed(6)]) } });
+    return closeEditor();
+  }
   if (S.draft.length < 3) return toast('A border needs at least 3 corners');
   const poly = S.draft.map(p => [+p[0].toFixed(6), +p[1].toFixed(6)]);
   pubState({ settings: { ...S.room.settings, shape: S.editShape, poly, ...(S.editShape === 'square' && S.sqRot != null ? { sqRot: S.sqRot } : {}) } });
@@ -822,8 +1244,21 @@ function startHunt() {
   if (shp !== 'circle' && !isPoly()) return fail('Draw your border first. It needs at least 3 corners.');
   const c = shp !== 'circle' ? centroid(S.room.settings.poly).map(x => +x.toFixed(6)) : S.room.settings.center || (S.loc ? [+S.loc.lat.toFixed(6), +S.loc.lng.toFixed(6)] : null);
   if (!c) return fail('Prowl needs your location (or tap the map) to place the zone.');
+  if (mode().cps) {
+    const cps = S.room.settings.cps || [];
+    if (!cps.length) return fail('Place at least one checkpoint first.');
+    const bad = cps.findIndex(p => outside(p));
+    if (bad >= 0) return fail(`Checkpoint ${bad + 1} is outside the zone. Move it or make the zone bigger.`);
+  }
   err.hidden = true; err.dataset.sticky = '';
-  pubState({ phase: 'live', roles, squad, caught: {}, startAt: now(), settings: { ...S.room.settings, center: c } });
+  const go = () => pubState({ phase: 'live', roles, squad, caught: {}, cpd: {}, startAt: now() + COUNTDOWN, settings: { ...S.room.settings, center: c } });
+  const notReady = ps.filter(p => p.ready !== S.room.round && p.id !== S.me);   // tapping Start counts as the host being ready
+  if (!notReady.length) return go();
+  modal({
+    title: `${notReady.length} ${notReady.length === 1 ? 'player isn\u2019t' : 'players aren\u2019t'} ready`,
+    body: `<p>${notReady.map(p => esc(p.name)).join(', ')} ${notReady.length === 1 ? 'hasn\u2019t' : 'haven\u2019t'} tapped Ready yet.</p>`,
+    actions: [{ label: 'Wait', cls: 'btn' }, { label: 'Start anyway', cls: 'btn primary', run: go }],
+  });
 }
 function catchFlow() {
   const my = roleOf(S.me), r = S.room;
@@ -832,7 +1267,7 @@ function catchFlow() {
     if (!targets.length) return toast('No runners left to catch');
     modal({
       title: 'Who did you catch?',
-      body: `<p>Only mark a catch once you\u2019ve actually tagged them.</p><div class="pick">${targets.map(id => `<label><input type="radio" name="pk" value="${esc(id)}"><span class="av r${tcls(id)}">${esc(initials(nameOf(id)))}</span>${esc(nameOf(id))}${mode().squads ? ' <small>' + esc(SQUADS[squadOf(id)]) + '</small>' : ''}</label>`).join('')}</div>`,
+      body: `<p>Only mark a catch once you\u2019ve actually tagged them.${S.room.settings.range ? ` You need to be within ${S.room.settings.range} m.` : ''}</p><div class="pick">${targets.map(id => { const g = tagGap(id); return `<label class="${g && !g.ok ? 'far' : ''}"><input type="radio" name="pk" value="${esc(id)}" ${g && !g.ok ? 'disabled' : ''}><span class="av r${tcls(id)}">${esc(initials(nameOf(id)))}</span>${esc(nameOf(id))}${mode().squads ? ' <small>' + esc(SQUADS[squadOf(id)]) + '</small>' : ''}${g ? ` <small>${esc(g.why)}</small>` : ''}</label>`; }).join('')}</div>`,
       actions: [{ label: 'Cancel', cls: 'btn' }, { label: 'Confirm catch', cls: 'btn hunt', run: () => {
         const sel = document.querySelector('input[name=pk]:checked'); if (!sel) { toast('Pick a runner first'); return false; }
         reportCatch(sel.value, S.me);
@@ -842,7 +1277,7 @@ function catchFlow() {
     const hs = gamePlayers().filter(p => roleOf(p.id) === 'h');
     modal({
       title: 'Got tagged?',
-      body: `<p>${mode().convert ? 'You\u2019ll switch sides and become a hunter.' : 'You\u2019ll be out for the rest of this hunt.'} Who got you?</p><div class="pick">${hs.map(p => `<label><input type="radio" name="pk" value="${esc(p.id)}"><span class="av h">${esc(initials(p.name))}</span>${esc(p.name)}</label>`).join('')}<label><input type="radio" name="pk" value=""><span class="av x">?</span>Not sure</label></div>`,
+      body: `<p>${mode().convert ? 'You\u2019ll switch sides and become a hunter.' : 'You\u2019ll be out for the rest of this hunt.'} Who got you?</p><div class="pick">${hs.map(p => { const g = tagGap(p.id); return `<label class="${g && !g.ok ? 'far' : ''}"><input type="radio" name="pk" value="${esc(p.id)}" ${g && !g.ok ? 'disabled' : ''}><span class="av h">${esc(initials(p.name))}</span>${esc(p.name)}${g ? ` <small>${esc(g.why)}</small>` : ''}</label>`; }).join('')}${S.room.settings.range ? '' : '<label><input type="radio" name="pk" value=""><span class="av x">?</span>Not sure</label>'}</div>`,
       actions: [{ label: 'Cancel', cls: 'btn' }, { label: 'I\u2019m caught', cls: 'btn hunt', run: () => {
         const sel = document.querySelector('input[name=pk]:checked'); if (!sel) { toast('Pick who caught you'); return false; }
         reportCatch(S.me, sel.value || null);
@@ -894,6 +1329,9 @@ $('#o-leave').addEventListener('click', leave);
 $('#g-leave').addEventListener('click', () => modal({ title: 'Leave this hunt?', body: '<p>You can rejoin later with the same code.</p>', actions: [{ label: 'Stay', cls: 'btn' }, { label: 'Leave', cls: 'btn hunt', run: leave }] }));
 $('#g-end').addEventListener('click', () => modal({ title: 'End the hunt for everyone?', actions: [{ label: 'Keep going', cls: 'btn' }, { label: 'End it', cls: 'btn hunt', run: () => pubState({ phase: 'over', winner: 'none', overAt: now() }) }] }));
 $('#l-start').addEventListener('click', startHunt);
+$('#l-ready').addEventListener('click', () => { const on = S.players[S.me]?.ready === S.room.round; pubMe({ ready: on ? null : S.room.round }); render(); });
+$('#l-voice').addEventListener('click', () => setVoice(!voiceOn()));
+$('#g-voice').addEventListener('click', () => setVoice(!voiceOn()));
 $('#l-shuffle').addEventListener('click', () => {
   const ps = lobbyPlayers(); if (ps.length < 2) return toast('Invite at least one more player first');
   const pick = ps[Math.floor(Math.random() * ps.length)].id;
@@ -917,7 +1355,7 @@ $('#l-even').addEventListener('click', () => {
 });
 $('#l-settings').addEventListener('click', e => {
   const b = e.target.closest('[data-set]'); if (!b || b.disabled) return;
-  setSetting(b.dataset.set, ['mode', 'shape'].includes(b.dataset.set) ? b.dataset.val : +b.dataset.val);
+  setSetting(b.dataset.set, ['mode', 'shape'].includes(b.dataset.set) || b.dataset.val === 'toggle' ? b.dataset.val : +b.dataset.val);
 });
 $('#l-take').addEventListener('click', takeOver);
 $('#l-editzone').addEventListener('click', () => { const s = S.room.settings; openEditor(s.shape === 'square' ? 'square' : 'draw', isPoly() ? s.poly : []); });
@@ -930,9 +1368,19 @@ for (const id of ['#e-north', '#g-north', '#l-north']) $(id).addEventListener('c
 $('#e-rl').addEventListener('click', () => map.setBearing(bearing() - 15));
 $('#e-rr').addEventListener('click', () => map.setBearing(bearing() + 15));
 $('#o-take').addEventListener('click', takeOver);
+$('#o-replay').addEventListener('click', openReplay);
+$('#o-stats').addEventListener('click', showStats);
+$('#l-stats').addEventListener('click', showStats);
+$('#l-presets').addEventListener('click', showPresets);
+$('#rp-close').addEventListener('click', closeReplay);
+$('#rp-play').addEventListener('click', () => { const R = S.replay; if (!R) return; if (R.t >= R.len) R.t = 0; R.play = !R.play; R.last = performance.now(); if (R.play) requestAnimationFrame(rpLoop); render(); });
+$('#rp-speed').addEventListener('click', () => { const R = S.replay; if (!R) return; R.speed = R.speed >= 4 ? 1 : R.speed * 2; render(); });
+$('#rp-slider').addEventListener('input', e => { const R = S.replay; if (!R) return; R.t = +e.target.value / 1000 * R.len; R.play = false; render(); });
 $('#o-again').addEventListener('click', () => pubState({ phase: 'lobby', round: rid(6), caught: {}, startAt: null, winner: null, overAt: null }));
 $('#g-catch').addEventListener('click', catchFlow);
 $('#g-pocket').addEventListener('click', () => pocket(true));
+$('#g-powers').addEventListener('click', e => { const b = e.target.closest('[data-pw]'); if (b && !b.disabled) usePower(b.dataset.pw); });
+$('#l-cpedit').addEventListener('click', () => { if (!center()) return toast('Set the zone first'); openEditor('cps', S.room.settings.cps || []); });
 $('#g-me').addEventListener('click', () => { if (S.loc) map.setView([S.loc.lat, S.loc.lng], Math.max(map.getZoom(), 17)); else toast('Waiting for your location'); });
 $('#g-zone').addEventListener('click', fitZone);
 $('#modal').addEventListener('click', e => { if (e.target.id === 'modal') closeModal(); });
@@ -969,5 +1417,5 @@ if ('serviceWorker' in navigator && location.protocol === 'https:') {
 }
 
 // test hook
-window.__prowl = S; window.__map = map;
+window.__prowl = S; window.__map = map; window.__T = T; window.__radius = radiusAt;
 }

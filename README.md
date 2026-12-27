@@ -18,6 +18,15 @@ Upload this whole folder to any free static host that serves HTTPS (location nee
 
 Keep the app open on screen during a hunt: iPhones pause web apps when locked.
 
+## Round options
+- Modes: Pack, Elimination, Fog, Duel, Squads, Checkpoints (runners must reach every checkpoint the host places).
+- Power-ups (optional, host picks which): Ghost and Decoy for runners, Radar and Sniff for hunters.
+- Final frenzy (optional): last 5 minutes ping every 30 seconds and the zone drops to its final size.
+- Catch range (optional): a catch only counts when the two phones are close enough.
+- Ready check and a 3-2-1 countdown, spoken announcements (Voice on/off per phone).
+- After a round: replay of everyone's paths, and a crew leaderboard saved on each phone.
+- The host can save rule sets under Saved rules and load them later.
+
 ## How it works
 No server of its own. Phones relay through two free public MQTT brokers (EMQX and HiveMQ),
 and every message is AES-GCM encrypted with a key derived from the hunt code, which only
