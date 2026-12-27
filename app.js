@@ -397,8 +397,8 @@ $('#pocket').addEventListener('pointerdown', e => {
 });
 
 /* ---------- map ---------- */
-const map = L.map('map', { zoomControl: false, attributionControl: true, zoomSnap: .25, zoomDelta: .5, wheelPxPerZoomLevel: 120, rotate: true, rotateControl: false, touchRotate: true, shiftKeyRotate: true, pitchDrag: false, touchPitch: false }).setView([40.7128, -74.006], 3);
-/* rotation: two-finger twist anywhere, a slider in the border editor, compass buttons to go back to north-up */
+const map = L.map('map', { zoomControl: false, attributionControl: true, zoomSnap: .25, zoomDelta: .5, wheelPxPerZoomLevel: 120, rotate: true, rotateControl: false, touchRotate: false, shiftKeyRotate: true, pitchDrag: false, touchPitch: false }).setView([40.7128, -74.006], 3);
+/* rotation: slider and buttons in the border editor, compass buttons to go back to north-up (two-finger twist is off: it lagged on phones) */
 const bearing = () => { const b = ((map.getBearing?.() || 0) % 360 + 360) % 360; return b > 180 ? b - 360 : b; };
 function syncCompass() {
   const b = bearing();
@@ -453,7 +453,7 @@ function drawEdit() {
   $('#e-title').textContent = draw ? 'Draw your border' : 'Adjust your square';
   $('#e-hint').textContent = draw
     ? (d.length < 3 ? `Tap the map to drop corners around your play area (${d.length} so far, need at least 3).` : `${d.length} corners. Tap to add more, or drag any corner to move it.`)
-    : S.sqFollow ? 'Turn the map with the slider (or twist with two fingers) so the streets run straight up. The square turns with it. Then drag corners to fine-tune.'
+    : S.sqFollow ? 'Turn the map with the slider so the streets run straight up. The square turns with it. Then drag corners to fine-tune.'
     : 'Drag the corners to line the border up with streets, fences or paths.';
   $('#e-undo').hidden = !draw; $('#e-clear').hidden = !draw;
   $('#e-undo').disabled = !d.length; $('#e-clear').disabled = !d.length;
