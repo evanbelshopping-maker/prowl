@@ -146,7 +146,17 @@ function onState(m) {
 function onPlayer(m) {
   if (!m || !m.id) return;
   const old = S.players[m.id];
-  if (m.id === S.me) { if (!old) S.players[S.me] = m; return; }  // this device is the source of truth for itself
+  if (m.id === S.me) {   // this device is the source of truth for itself...
+    if (!old) S.players[S.me] = m;
+    else if (S.selfWait) {   // ...but after the app was closed and reopened, pick up what we'd already done (catches, power-ups used, checkpoints)
+      S.selfWait = false; clearTimeout(S.selfT);
+      const keep = { id: S.me, name: S.name, loc: S.loc || old.loc || m.loc, joined: old.joined || m.joined, left: false };
+      S.players[S.me] = { ...m, ...keep, t: Math.max(old.t || 0, m.t || 0) };
+      mergeFromPlayer(S.players[S.me]);
+      pubMe({});
+    }
+    return;
+  }
   if (old && old.t >= m.t) return;
   S.players[m.id] = m;
   mergeFromPlayer(m);
@@ -348,7 +358,9 @@ function pubMe(patch) {
   if (!S.me) return;
   const prev = S.players[S.me] || {};
   const r = { ...prev, ...patch, id: S.me, name: S.name, loc: S.loc || prev.loc || null, t: Math.max(now(), (prev.t || 0) + 1) };   // always newer, so two updates in the same millisecond can't cancel out
-  S.players[S.me] = r; S.lastPub = now();
+  S.players[S.me] = r;
+  if (S.selfWait) return;   // reopening: don't overwrite our saved record before we've read it back
+  S.lastPub = now();
   pub('p/' + S.me, r, true);
 }
 function pubState(patch) {
@@ -563,6 +575,12 @@ function tagGap(id) {
   const d = dist([S.loc.lat, S.loc.lng], [p.loc.lat, p.loc.lng]);
   const allow = R + Math.min(40, ((S.loc.acc || 20) + (p.loc.acc || 20)) / 2);
   return { ok: d <= allow, d, why: Math.round(d) + ' m away' };
+}
+function inRange(id) {   // checked only when you confirm, and without saying how far, so the list can't be used to find people
+  const g = tagGap(id);
+  if (!g || g.ok) return true;
+  toast(!S.loc ? 'Waiting for your GPS. Try again in a moment.' : `Too far apart to count. You need to be within ${S.room.settings.range} m.`);
+  return false;
 }
 const center = () => isPoly() ? centroid(S.room.settings.poly) : (S.room?.settings?.center || (S.loc ? [S.loc.lat, S.loc.lng] : null));
 const outside = pos => {
@@ -924,6 +942,9 @@ function draw() {
 function drawHome() {
   const inst = $('#h-install');
   inst.hidden = !!(navigator.standalone || matchMedia('(display-mode: standalone)').matches);
+  const last = lastHunt();
+  $('#h-rejoin').hidden = !last;
+  if (last) $('#h-rejoin').textContent = 'Rejoin hunt ' + last;
 }
 function playerRow(p, extra) {
   const role = roleOf(p.id);
@@ -1144,7 +1165,7 @@ function drawOver() {
 function tick() {
   if (!S.code) return;
   const n = now();
-  if (n - S.lastPub > 10000) pubMe({});
+  if (n - S.lastPub > 10000) { pubMe({}); LS.set('prowl.lastAt', n); }
   const r = S.room;
   if (r && r.phase === 'over' && S.trackRound === r.round && S.trFinal !== r.round) { S.trFinal = r.round; pubTrack(); }
   if (r && r.phase === 'live') {
@@ -1205,8 +1226,12 @@ function doPing(k, first) {
 /* ---------- actions ---------- */
 async function enter(code, create) {
   S.code = code; LS.set('prowl.last', code);
+  const returning = !!LS.get('prowl.id.' + code);
   let me = LS.get('prowl.id.' + code); if (!me) { me = rid(10); LS.set('prowl.id.' + code, me); }
   S.me = me; S.room = null; S.players = {}; S.caught = {}; S.seen = new Set(); S.lastPing = null; S.mapFit = null;
+  clearTimeout(S.selfT); S.selfWait = returning && !create;
+  if (S.selfWait) S.selfT = setTimeout(() => { if (S.selfWait && S.me === me) { S.selfWait = false; pubMe({}); } }, 4000);
+  LS.set('prowl.lastAt', now());
   history.replaceState(null, '', location.pathname + location.search + '#join=' + code);
   render();
   const { key, base } = await deriveRoom(code);
@@ -1230,7 +1255,7 @@ function leave() {
   const cl = S.clients; S.clients = [];
   setTimeout(() => cl.forEach(c => { try { c.end(); } catch {} }), 800);
   stopLocation(); keepAwake(false); clearTimeout(S.waitTimer);
-  LS.del('prowl.last');
+  LS.del('prowl.last'); LS.del('prowl.lastAt');
   Object.assign(S, { code: null, key: null, base: null, me: null, room: null, players: {}, caught: {} });
   history.replaceState(null, '', location.pathname + location.search);
   closeModal(); render();
@@ -1336,9 +1361,10 @@ function catchFlow() {
     if (!targets.length) return toast('No runners left to catch');
     modal({
       title: 'Who did you catch?',
-      body: `<p>Only mark a catch once you\u2019ve actually tagged them.${S.room.settings.range ? ` You need to be within ${S.room.settings.range} m.` : ''}</p><div class="pick">${targets.map(id => { const g = tagGap(id); return `<label class="${g && !g.ok ? 'far' : ''}"><input type="radio" name="pk" value="${esc(id)}" ${g && !g.ok ? 'disabled' : ''}><span class="av r${tcls(id)}">${esc(initials(nameOf(id)))}</span>${esc(nameOf(id))}${mode().squads ? ' <small>' + esc(SQUADS[squadOf(id)]) + '</small>' : ''}${g ? ` <small>${esc(g.why)}</small>` : ''}</label>`; }).join('')}</div>`,
+      body: `<p>Only mark a catch once you\u2019ve actually tagged them.${S.room.settings.range ? ` You need to be within ${S.room.settings.range} m.` : ''}</p><div class="pick">${targets.map(id => { return `<label><input type="radio" name="pk" value="${esc(id)}"><span class="av r${tcls(id)}">${esc(initials(nameOf(id)))}</span>${esc(nameOf(id))}${mode().squads ? ' <small>' + esc(SQUADS[squadOf(id)]) + '</small>' : ''}</label>`; }).join('')}</div>`,
       actions: [{ label: 'Cancel', cls: 'btn' }, { label: 'Confirm catch', cls: 'btn hunt', run: () => {
         const sel = document.querySelector('input[name=pk]:checked'); if (!sel) { toast('Pick a runner first'); return false; }
+        if (!inRange(sel.value)) return false;
         reportCatch(sel.value, S.me);
       } }],
     });
@@ -1346,9 +1372,10 @@ function catchFlow() {
     const hs = gamePlayers().filter(p => roleOf(p.id) === 'h');
     modal({
       title: 'Got tagged?',
-      body: `<p>${mode().convert ? 'You\u2019ll switch sides and become a hunter.' : 'You\u2019ll be out for the rest of this hunt.'} Who got you?</p><div class="pick">${hs.map(p => { const g = tagGap(p.id); return `<label class="${g && !g.ok ? 'far' : ''}"><input type="radio" name="pk" value="${esc(p.id)}" ${g && !g.ok ? 'disabled' : ''}><span class="av h">${esc(initials(p.name))}</span>${esc(p.name)}${g ? ` <small>${esc(g.why)}</small>` : ''}</label>`; }).join('')}${S.room.settings.range ? '' : '<label><input type="radio" name="pk" value=""><span class="av x">?</span>Not sure</label>'}</div>`,
+      body: `<p>${mode().convert ? 'You\u2019ll switch sides and become a hunter.' : 'You\u2019ll be out for the rest of this hunt.'} Who got you?</p><div class="pick">${hs.map(p => `<label><input type="radio" name="pk" value="${esc(p.id)}"><span class="av h">${esc(initials(p.name))}</span>${esc(p.name)}</label>`).join('')}${S.room.settings.range ? '' : '<label><input type="radio" name="pk" value=""><span class="av x">?</span>Not sure</label>'}</div>`,
       actions: [{ label: 'Cancel', cls: 'btn' }, { label: 'I\u2019m caught', cls: 'btn hunt', run: () => {
         const sel = document.querySelector('input[name=pk]:checked'); if (!sel) { toast('Pick who caught you'); return false; }
+        if (sel.value && !inRange(sel.value)) return false;
         reportCatch(S.me, sel.value || null);
       } }],
     });
@@ -1382,6 +1409,7 @@ function needName() {
   const e = $('#h-err'); e.hidden = false; e.textContent = 'Add your name first so your crew knows who you are.'; $('#h-name').focus(); return true;
 }
 $('#h-create').addEventListener('click', () => { if (!needName()) enter(newCode(), true); });
+$('#h-rejoin').addEventListener('click', () => { const c = lastHunt(); if (c) enter(c, false); });
 $('#f-home').addEventListener('submit', e => {
   e.preventDefault();
   if (needName()) return;
@@ -1471,8 +1499,12 @@ function boot() {
     setTimeout(() => (S.name ? $('#h-join') : $('#h-name')).focus(), 300);
     return;
   }
+  // Opened from the Home Screen (no link): go straight back into the hunt you were in, unless you left it
+  const last = lastHunt();
+  if (!S.code && last && now() - LS.get('prowl.lastAt', 0) < 12 * 3600000) { enter(last, false); return; }
   render();
 }
+const lastHunt = () => { const c = LS.get('prowl.last'); return c && S.name && LS.get('prowl.id.' + c) ? c : null; };
 setInterval(tick, 1000);
 boot();
 if ('serviceWorker' in navigator && location.protocol === 'https:') {

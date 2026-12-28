@@ -17,7 +17,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;600;800;900&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="vendor/leaflet.css">
-<link rel="stylesheet" href="app.css?v=11">
+<link rel="stylesheet" href="app.css?v=12">
 </head>
 <body>
 <div id="map"></div>
@@ -51,6 +51,7 @@
     <form id="f-home" class="card" autocomplete="off">
       <label for="h-name">Your name</label>
       <input id="h-name" maxlength="18" placeholder="What your crew calls you" autocomplete="nickname" enterkeyhint="done">
+      <button id="h-rejoin" class="btn primary" type="button" hidden>Rejoin your hunt</button>
       <button id="h-create" class="btn primary" type="button">Create a hunt</button>
       <div class="or"><span>or join with a code</span></div>
       <div class="row">
@@ -242,6 +243,6 @@
 <script>window.__LTouchZoom = L.Map.TouchZoom; /* keep the map's own pinch-zoom; the rotate add-on replaces it */</script>
 <script src="vendor/leaflet-rotate.js"></script>
 <script src="vendor/mqtt.min.js"></script>
-<script src="app.js?v=11"></script>
+<script src="app.js?v=12"></script>
 </body>
 </html>
