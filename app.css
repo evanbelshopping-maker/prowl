@@ -288,3 +288,7 @@ ul.presets li span{font-size:12px;color:var(--mut)}
 .rpx{width:28px;height:28px;border-radius:50%;background:#0f1113;border:2px solid var(--h);color:var(--h);display:flex;align-items:center;justify-content:center;font-weight:900}
 .rpx .plabel{top:30px}
 .zone-row{flex-wrap:wrap}
+
+/* assassin */
+.chip.asn{background:#2a1a12;border-color:#93361f;color:var(--h);cursor:default}
+.role.asn{font-size:15px;line-height:1.15;max-width:44vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

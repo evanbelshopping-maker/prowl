@@ -17,7 +17,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;600;800;900&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="vendor/leaflet.css">
-<link rel="stylesheet" href="app.css?v=12">
+<link rel="stylesheet" href="app.css?v=13">
 </head>
 <body>
 <div id="map"></div>
@@ -69,6 +69,7 @@
         <li><b>Head start.</b> Runners scatter while hunters wait.</li>
         <li><b>Pings.</b> Every few minutes, every runner's location drops onto the hunters' map. Between pings, they're invisible.</li>
         <li><b>The zone shrinks</b> at every ping. It can be a circle, a square, or a border you draw around your streets. Step outside it and you're shown to the hunters live.</li>
+        <li><b>Assassin mode</b> gives everyone a secret target. Catch yours to take over their target. You only see your target at pings, and someone is always hunting you. Last one standing wins.</li>
         <li><b>Squads mode</b> splits runners into colored teams. You only see your own squad; the squad with the most runners left at the end wins.</li>
       <li><b>Tag someone?</b> Either of you taps the catch button. Hunters win when nobody's left running; runners win if anyone survives the clock.</li>
       </ol>
@@ -243,6 +244,6 @@
 <script>window.__LTouchZoom = L.Map.TouchZoom; /* keep the map's own pinch-zoom; the rotate add-on replaces it */</script>
 <script src="vendor/leaflet-rotate.js"></script>
 <script src="vendor/mqtt.min.js"></script>
-<script src="app.js?v=12"></script>
+<script src="app.js?v=13"></script>
 </body>
 </html>

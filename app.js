@@ -20,6 +20,7 @@ const MODES = {
   fog:  { name: 'Fog', desc: 'Pings show a 150 m area, not an exact spot.', convert: true, fog: 150 },
   duel: { name: 'Two-way', desc: 'Hunters get pinged to runners too.', convert: true, twoWay: true },
   squads: { name: 'Squads', desc: 'Runners split into teams and only see their own squad. The squad with the most runners left wins.', convert: true, squads: true },
+  assassin: { name: 'Assassin', desc: 'Everyone gets a secret target. Catch yours and take over their target. Last one standing wins.', convert: false, assassin: true },
   points: { name: 'Checkpoints', desc: 'Runners must reach every checkpoint before time runs out. Caught runners are out.', convert: false, cps: true },
 };
 const POWERS = {
@@ -231,7 +232,7 @@ function recordStats() {
   const players = {};
   for (const [id, role] of Object.entries(r.roles)) {
     const c = S.caught[id], tr = trackOf(id);
-    let won = role === o.winner;
+    let won = M.assassin ? asnWinners().includes(id) : role === o.winner;
     if (won && role === 'r' && !M.cps) won = M.squads ? squadStandings().some(q => q.left === topLeft && q.ids.includes(id)) : !c;
     players[id] = {
       name: S.players[id]?.name || 'Player', role, won: won ? 1 : 0,
@@ -316,6 +317,13 @@ function addCp(i, by, at, round) {
 }
 function onRadar(m) {
   const my = roleOf(S.me), recent = now() - m.at < 60000;
+  if (isAsn()) {
+    if (m.by === S.me) { if (recent) toast('Radar sent. Your target\u2019s location is coming in.'); return; }
+    if (targetOf(m.by) !== S.me || S.caught[S.me] || !S.loc || !recent) return;
+    pubMe({ pl: [S.loc.lat, S.loc.lng], plr: S.room.round, pt: now(), pr: S.room.round, pgk: null });
+    toast('Radar! Your hunter just pinged you.', 'h'); beep(880, .35); say('Radar! Your hunter just pinged your location.');
+    return;
+  }
   if (my === 'r' && !S.caught[S.me] && S.loc && recent) {
     let pl = [S.loc.lat, S.loc.lng];
     if (mode().fog) pl = fuzz(pl, mode().fog * .85);
@@ -344,6 +352,10 @@ function addCatch(target, by, at, round) {
         actions: [{ label: 'Got it', cls: 'btn primary' }],
       });
     }
+  } else if (recent && isAsn()) {
+    const left = S.room.ring.filter(id => !S.caught[id]).length;
+    toast(by === S.me ? `You got ${nameOf(target)}! Your new target: ${nameOf(targetOf(S.me)) }` : `${nameOf(target)} is out. ${left} left.`, 'h');
+    beep(520, .2); say(by === S.me ? `You got ${nameOf(target)}. Your new target is ${nameOf(targetOf(S.me))}.` : `${nameOf(target)} is out. ${left} left.`);
   } else if (recent) {
     toast(`${nameOf(target)} was caught${by && by !== target ? ' by ' + nameOf(by) : ''}`, 'h');
     beep(520, .2); say(`${nameOf(target)} was caught${by && by !== target ? ' by ' + nameOf(by) : ''}.`);
@@ -486,12 +498,31 @@ function polySize(pts) {
 function roleOf(id) {
   const r = S.room; if (!r) return 'r';
   const b = r.roles?.[id];
-  if (r.phase === 'lobby') return b || 'r';
+  if (r.phase === 'lobby') return MODES[r.settings?.mode]?.assassin ? 'r' : (b || 'r');
   if (!b) return mode().convert ? 'h' : 'x';            // joined after the start
   if (b === 'r' && S.caught[id]) return mode().convert ? 'h' : 'x';
   return b;
 }
 const fresh = p => p && (p.id === S.me || now() - p.t < 90000);
+/* Assassin: players sit in a secret circle; your target is the next player still in, your hunter the one before. */
+const isAsn = () => !!mode().assassin && S.room?.phase !== 'lobby' && Array.isArray(S.room?.ring);
+function targetOf(id) {
+  const ring = S.room?.ring || [], i = ring.indexOf(id); if (i < 0) return null;
+  for (let k = 1; k < ring.length; k++) { const t = ring[(i + k) % ring.length]; if (!S.caught[t]) return t === id ? null : t; }
+  return null;
+}
+function hunterOf(id) {
+  const ring = S.room?.ring || [], i = ring.indexOf(id); if (i < 0) return null;
+  for (let k = 1; k < ring.length; k++) { const h = ring[(i - k + ring.length) % ring.length]; if (!S.caught[h]) return h === id ? null : h; }
+  return null;
+}
+const asnCatches = id => Object.entries(S.caught).filter(([t, c]) => c.by === id && t !== id).length;
+function asnWinners() {   // last one standing, or (when time runs out) the survivors with the most catches
+  const alive = (S.room.ring || []).filter(id => !S.caught[id]);
+  if (alive.length <= 1) return alive;
+  const best = Math.max(...alive.map(asnCatches));
+  return alive.filter(id => asnCatches(id) === best);
+}
 /* Squads: in the lobby, the newest choice wins (a player's own pick or the host's);
    at the start the host freezes them into room.squad. */
 const nsq = () => S.room?.settings?.nsq || 2;
@@ -522,6 +553,12 @@ function outcome() {
   if (!r || r.phase === 'lobby') return null;
   if (r.phase === 'over') return { winner: r.winner, at: r.overAt };
   const runners = initialRunners(), left = runners.filter(id => !S.caught[id]);
+  if (isAsn()) {
+    const alive = r.ring.filter(id => !S.caught[id]);
+    if (alive.length <= 1) return { winner: 'a', at: Math.max(r.startAt, ...Object.values(S.caught).map(c => c.at)) };
+    if (now() >= T().end) return { winner: 'a', at: T().end, timeUp: true };
+    return null;
+  }
   if (mode().cps) {
     const total = (r.settings.cps || []).length, got = Object.values(S.cpd);
     if (total && got.length >= total) return { winner: 'r', at: Math.max(...got.map(c => c.at)) };
@@ -596,6 +633,11 @@ function seen(p) {
   const my = roleOf(S.me), their = roleOf(p.id);
   if (!r || r.phase === 'lobby' || outcome() || my === 'x') return live && { kind: 'live', pos: live };
   if (their === 'x') return null;
+  if (isAsn()) {
+    if (p.id !== targetOf(S.me) || n < T().hunt) return null;
+    if (live && outside(live)) return { kind: 'live', pos: live, out: true };
+    return p.pr === r.round && p.pl ? { kind: 'ping', pos: p.pl, age: n - p.pt, fog: 0, ghost: p.pgk != null && p.pgk === p.pk } : null;
+  }
   if (my === their) return my === 'r' && mode().squads && squadOf(p.id) !== squadOf(S.me) ? null : live && { kind: 'live', pos: live };
   if (n < T().hunt) return null;
   if (my === 'h' && live && outside(live)) return { kind: 'live', pos: live, out: true };
@@ -968,7 +1010,7 @@ function drawLobby() {
     const rdy = p.id === r.host ? 'Starts the hunt' : p.ready === r.round ? '<b class="ok">Ready</b>' : '<span class="mut">Not ready</span>';
     const gps = !p.loc ? ' \u00b7 <span class="bad">no location yet</span>' : p.loc.acc > 40 ? ` \u00b7 <span class="bad">weak GPS (\u00b1${p.loc.acc} m)</span>` : ` \u00b7 GPS \u00b1${p.loc.acc || '?'} m`;
     const status = `<span>${rdy}${gps}</span>`;
-    let chip = `<button class="chip ${role}" data-role="${esc(p.id)}" ${host ? '' : 'disabled'} aria-label="Role for ${esc(p.name)}">${role === 'h' ? 'Hunter' : 'Runner'}</button>`;
+    let chip = mode().assassin ? '<span class="chip asn">Assassin</span>' : `<button class="chip ${role}" data-role="${esc(p.id)}" ${host ? '' : 'disabled'} aria-label="Role for ${esc(p.name)}">${role === 'h' ? 'Hunter' : 'Runner'}</button>`;
     if (role === 'r' && mode().squads) {
       const n = squadOf(p.id);
       chip = `<button class="chip sq t${n}" data-team="${esc(p.id)}" ${host || p.id === S.me ? '' : 'disabled'} aria-label="Squad for ${esc(p.name)}">${SQUADS[n]}</button>` + chip;
@@ -977,6 +1019,7 @@ function drawLobby() {
   }).join('');
   $('#l-hosttools').hidden = !host;
   $('#l-even').hidden = !mode().squads;
+  $('#l-shuffle').hidden = !!mode().assassin;
   $('#l-sqtip').hidden = !mode().squads;
   const s = r.settings;
   const dis = host ? '' : 'disabled';
@@ -1020,7 +1063,8 @@ function drawGame() {
   const roleEl = $('#g-role');
   const mySq = my === 'r' ? squadOf(S.me) : null;
   roleEl.className = 'role ' + my + (mySq != null ? ' t' + mySq : '');
-  roleEl.innerHTML = `<small>${mySq != null ? esc(sqName(mySq)) : 'You are'}</small>${my === 'h' ? 'Hunter' : my === 'r' ? 'Runner' : 'Out'}`;
+  if (isAsn()) { const tg = targetOf(S.me); roleEl.className = 'role ' + (my === 'r' ? 'h asn' : 'x'); roleEl.innerHTML = my === 'r' ? `<small>Your target</small>${esc(tg ? nameOf(tg) : 'Nobody')}` : '<small>You are</small>Out'; }
+  else roleEl.innerHTML = `<small>${mySq != null ? esc(sqName(mySq)) : 'You are'}</small>${my === 'h' ? 'Hunter' : my === 'r' ? 'Runner' : 'Out'}`;
   const pre = n < t.hunt;
   // 3-2-1 countdown overlay
   const cd = t.start - n, cEl = $('#count');
@@ -1033,7 +1077,7 @@ function drawGame() {
     }
     setTimeout(render, 150);   // redraw quickly while the countdown is up
     $('#count-n').textContent = cd > 0 ? c : 'Go!';
-    $('#count-s').textContent = my === 'h' ? 'You\u2019re a hunter. Stay put during the head start.' : my === 'r' ? 'You\u2019re a runner. Get ready to run.' : '';
+    $('#count-s').textContent = isAsn() ? (my === 'r' ? `Your target is ${nameOf(targetOf(S.me))}. Someone is hunting you too.` : '') : my === 'h' ? 'You\u2019re a hunter. Stay put during the head start.' : my === 'r' ? 'You\u2019re a runner. Get ready to run.' : '';
   }
   $('#g-voice').textContent = 'Voice: ' + (voiceOn() ? 'on' : 'off');
   $('#g-phase').textContent = pre ? (my === 'h' ? 'Released in' : 'Head start') : 'Hunt ends in';
@@ -1048,6 +1092,8 @@ function drawGame() {
   const left = runners.filter(id => !S.caught[id]).length;
   const hunters = gamePlayers().filter(p => roleOf(p.id) === 'h').length;
   $('#g-runners').textContent = left; $('#g-hunters').textContent = hunters;
+  $('#g-runners').parentElement.lastChild.textContent = M.assassin ? ' left' : ' running';
+  $('#g-hunters').parentElement.hidden = !!M.assassin;
   const sqEl = $('#g-squads');
   sqEl.hidden = !M.squads;
   if (M.squads) sqEl.innerHTML = squadStandings().map(q => `<span class="sqp t${q.n}">${SQUADS[q.n]} ${q.left}</span>`).join('');
@@ -1062,7 +1108,7 @@ function drawGame() {
   cpEl.hidden = !M.cps;
   if (M.cps) cpEl.textContent = `Checkpoints ${Object.keys(S.cpd).length}/${(r.settings.cps || []).length}`;
   // power-ups
-  const pw = pwSet(), mine = pw.on && my !== 'x' ? Object.keys(POWERS).filter(k => pw[k] && POWERS[k].side === my) : [];
+  const pw = pwSet(), mine = pw.on && my !== 'x' ? Object.keys(POWERS).filter(k => pw[k] && (M.assassin || POWERS[k].side === my)) : [];
   const meRec = S.players[S.me] || {}, kNext = pre ? 0 : pingIdx(n) + 1;
   const pwHtml = mine.map(k => {
     const left = pwLeft(k);
@@ -1080,30 +1126,32 @@ function drawGame() {
   else if (S.picking) { alert = 'Tap the map where you want your decoy ping to show.'; cls = 'info'; }
   else if (holdI != null) { alert = `Capturing checkpoint ${+holdI + 1}\u2026 stay here ${Math.max(0, Math.ceil((CP_HOLD - (n - S.hold[holdI])) / 1000))} s`; cls = 'info'; }
   else if (S.sniffUntil > n) {
-    const rs = initialRunners().filter(id => !S.caught[id]).map(id => S.players[id]).filter(p => p?.loc && fresh(p) && S.loc);
+    const rs = (isAsn() ? [targetOf(S.me)] : initialRunners()).filter(id => id && !S.caught[id]).map(id => S.players[id]).filter(p => p?.loc && fresh(p) && S.loc);
     const d = rs.length ? Math.min(...rs.map(p => dist([S.loc.lat, S.loc.lng], [p.loc.lat, p.loc.lng]))) : null;
-    alert = d == null ? 'Sniff: can\u2019t pick up any runners right now.' : `Sniff: nearest runner is about ${d < 100 ? Math.max(10, Math.round(d / 10) * 10) : Math.round(d / 25) * 25} m away.`;
+    alert = d == null ? `Sniff: can\u2019t pick up ${isAsn() ? 'your target' : 'any runners'} right now.` : `Sniff: ${isAsn() ? 'your target' : 'nearest runner'} is about ${d < 100 ? Math.max(10, Math.round(d / 10) * 10) : Math.round(d / 25) * 25} m away.`;
     cls = 'info';
   }
   if (!alert && S.loc && my !== 'x' && outside([S.loc.lat, S.loc.lng])) {
-    alert = my === 'r' ? 'You\u2019re outside the zone. Hunters can see you live. Get back in!' : 'You\u2019re outside the zone. Head back in.';
+    alert = isAsn() ? 'You\u2019re outside the zone. Your hunter can see you live. Get back in!' : my === 'r' ? 'You\u2019re outside the zone. Hunters can see you live. Get back in!' : 'You\u2019re outside the zone. Head back in.';
     if (n - S.outBeep > 12000) { S.outBeep = n; beep(220, .35); if (n - (S.outSaid || 0) > 25000) { S.outSaid = n; say('You are outside the zone.'); } }
   } else if (!alert && pre) {
-    alert = my === 'h' ? 'Stay where you are and let the runners get away.' : my === 'r' ? 'Run! Get away from the hunters and find a hiding spot.' : null; cls = 'info';
+    alert = isAsn() ? (my === 'r' ? `Head start: spread out. Your target is ${nameOf(targetOf(S.me))}, and someone has you as theirs.` : null) : my === 'h' ? 'Stay where you are and let the runners get away.' : my === 'r' ? 'Run! Get away from the hunters and find a hiding spot.' : null; cls = 'info';
   }
   const al = $('#g-alert'); al.hidden = !alert; al.textContent = alert || ''; al.className = 'alert ' + cls;
 
   const btn = $('#g-catch');
   btn.hidden = my === 'x';
   btn.className = 'btn big ' + (my === 'h' ? 'hunt' : 'run');
-  btn.textContent = my === 'h' ? 'I caught someone' : 'I got caught';
+  btn.textContent = isAsn() ? 'Report a catch' : my === 'h' ? 'I caught someone' : 'I got caught';
+  if (isAsn()) btn.className = 'btn big hunt';
 
   $('#g-end').hidden = !isHost();
   const list = gamePlayers().sort((a, b) => roleOf(a.id).localeCompare(roleOf(b.id)) || (squadOf(a.id) ?? 9) - (squadOf(b.id) ?? 9));
   const html = list.map(p => {
     const role = roleOf(p.id), c = S.caught[p.id];
     let st;
-    if (c) st = `Caught by ${esc(nameOf(c.by))} at ${fmt(c.at - t.hunt)}`;
+    if (isAsn()) st = c ? `Out at ${fmt(c.at - t.hunt)}` : `Still in \u00b7 ${asnCatches(p.id)} catch${asnCatches(p.id) === 1 ? '' : 'es'}`;
+    else if (c) st = `Caught by ${esc(nameOf(c.by))} at ${fmt(c.at - t.hunt)}`;
     else if (role === 'r') st = (M.squads ? esc(sqName(squadOf(p.id))) + ' \u00b7 ' : '') + (p.pr === r.round && p.pt ? `Last ping ${ago(n - p.pt)}` : 'Not pinged yet');
     else st = `${((S.players[p.id]?.claims) || []).filter(x => x.round === r.round).length} catches`;
     if (!fresh(p)) st += ' \u00b7 <span class="bad">offline</span>';
@@ -1128,6 +1176,20 @@ function drawOver() {
   $('#o-title').textContent = o.winner === 'h' ? 'The hunters win' : o.winner === 'r' ? 'The runners win' : 'Hunt ended';
   $('#o-sub').textContent = o.winner === 'h' ? `Every runner was caught, ${fmt(o.at - t.hunt)} into the hunt.`
     : o.winner === 'r' ? `${safe.length} runner${safe.length === 1 ? '' : 's'} made it to the end.` : 'The host ended the hunt early.';
+  if (isAsn() && o.winner !== 'none') {
+    const w = asnWinners(), alive = r.ring.filter(id => !S.caught[id]);
+    $('#o-title').textContent = w.length === 1 ? `${nameOf(w[0])} wins` : w.length ? 'Tie: ' + w.map(nameOf).join(' and ') : 'Nobody wins';
+    $('#o-sub').textContent = alive.length <= 1 ? `Last one standing, ${fmt(o.at - t.hunt)} into the hunt, with ${asnCatches(w[0])} catch${asnCatches(w[0]) === 1 ? '' : 'es'}.`
+      : `Time\u2019s up with ${alive.length} still in. Most catches among them wins.`;
+    const rows = r.ring.map(id => { const c = S.caught[id], k = asnCatches(id); return { id, sort: (c ? c.at : 9e15) + k, st: `${w.includes(id) ? 'Winner' : c ? `Out at ${fmt(c.at - t.hunt)}, caught by ${esc(nameOf(c.by))}` : 'Survived'} \u00b7 ${k} catch${k === 1 ? '' : 'es'}` }; })
+      .sort((a, b) => b.sort - a.sort);
+    const html = rows.map(x => `<li><div class="av ${w.includes(x.id) ? 'h' : 'r'}">${esc(initials(nameOf(x.id)))}</div><div class="pinfo"><b>${esc(nameOf(x.id))}</b><span>${x.st}</span></div></li>`).join('');
+    if ($('#o-list')._h !== html) { $('#o-list').innerHTML = html; $('#o-list')._h = html; }
+    const hostRec = S.players[r.host];
+    $('#o-again').hidden = !isHost(); $('#o-wait').hidden = isHost();
+    $('#o-takeover').hidden = isHost() || (hostRec && fresh(hostRec) && !hostRec.left);
+    return;
+  }
   if (mode().cps && o.winner !== 'none') {
     const total = (r.settings.cps || []).length, got = Object.keys(S.cpd).length;
     $('#o-title').textContent = o.winner === 'r' ? 'The runners win' : 'The hunters win';
@@ -1216,8 +1278,10 @@ function doPing(k, first) {
     pubMe({ pk: k, pr: rd, pl, plr: rd, pt: now(), pgk: null });
   }
   if (first && now() - (T().pings[k] ?? 0) > 15000) return;   // reopened the app mid-interval: no fanfare
+  if (k === 0 && isAsn() && role === 'r') { toast('The hunt is on! First ping: your target is on your map.', 'h'); beep(440, .4); say('The hunt is on. Your target is on your map.'); return; }
   if (k === 0) { toast(role === 'h' ? 'Go! The hunt is on.' : 'The hunters are out. First ping!', 'h'); beep(440, .4); say(role === 'h' ? 'The hunt is on. Go get them.' : 'The hunters are out. First ping.'); return; }
   const frenzy = T().fs && T().pings[k] >= T().fs;
+  if (isAsn() && role === 'r') { toast('Ping! Your target\u2019s location updated, and your hunter saw you.'); beep(880, .25); if (!frenzy || k % 2 === 0) say('Ping.'); return; }
   toast(role === 'r' ? 'Ping! The hunters just saw where you are.' : role === 'h' ? (M.twoWay ? 'Ping! Runners updated, and they can see you.' : 'Ping! Runner locations updated.') : 'Ping!');
   beep(role === 'r' ? 880 : 660, .25);
   if (!frenzy || k % 2 === 0) say(role === 'r' ? 'Ping. The hunters can see you.' : role === 'h' ? 'Ping. Runner locations updated.' : 'Ping.');
@@ -1322,8 +1386,16 @@ function startHunt() {
   const roles = {}; for (const p of ps) roles[p.id] = roleOf(p.id);
   const hs = ps.filter(p => roles[p.id] === 'h').length, rs = ps.length - hs;
   if (ps.length < 2) return fail('You need at least 2 players. Send your crew the invite link.');
-  if (!hs) return fail('Pick at least one hunter: tap a player\u2019s role to switch it.');
-  if (!rs) return fail('Somebody has to run. Tap a hunter to make them a runner.');
+  let ring = null;
+  if (mode().assassin) {
+    if (ps.length < 3) return fail('Assassin needs at least 3 players.');
+    ring = ps.map(p => p.id);
+    for (let i = ring.length - 1; i > 0; i--) { const j = crypto.getRandomValues(new Uint32Array(1))[0] % (i + 1); [ring[i], ring[j]] = [ring[j], ring[i]]; }
+    for (const id of ring) roles[id] = 'r';
+  } else {
+    if (!hs) return fail('Pick at least one hunter: tap a player\u2019s role to switch it.');
+    if (!rs) return fail('Somebody has to run. Tap a hunter to make them a runner.');
+  }
   let squad = null;
   if (mode().squads) {
     squad = {}; for (const p of ps) if (roles[p.id] === 'r') squad[p.id] = squadOf(p.id);
@@ -1345,7 +1417,7 @@ function startHunt() {
     if (bad >= 0) return fail(`Checkpoint ${bad + 1} is outside the zone. Move it or make the zone bigger.`);
   }
   err.hidden = true; err.dataset.sticky = '';
-  const go = () => pubState({ phase: 'live', roles, squad, caught: {}, cpd: {}, startAt: now() + COUNTDOWN, settings: { ...S.room.settings, center: c } });
+  const go = () => pubState({ phase: 'live', roles, squad, ring, caught: {}, cpd: {}, startAt: now() + COUNTDOWN, settings: { ...S.room.settings, center: c } });
   const notReady = ps.filter(p => p.ready !== S.room.round && p.id !== S.me);   // tapping Start counts as the host being ready
   if (!notReady.length) return go();
   modal({
@@ -1356,6 +1428,19 @@ function startHunt() {
 }
 function catchFlow() {
   const my = roleOf(S.me), r = S.room;
+  if (isAsn()) {
+    if (my !== 'r') return;
+    const tg = targetOf(S.me);
+    return modal({
+      title: 'Report a catch',
+      body: `<p>Only report it once the tag has actually happened.</p><div class="pick"><label><input type="radio" name="pk" value="got"><span class="av h">${esc(initials(nameOf(tg)))}</span>I caught my target, ${esc(nameOf(tg))}</label><label><input type="radio" name="pk" value="me"><span class="av x">!</span>I got caught</label></div>`,
+      actions: [{ label: 'Cancel', cls: 'btn' }, { label: 'Confirm', cls: 'btn hunt', run: () => {
+        const sel = document.querySelector('input[name=pk]:checked'); if (!sel) { toast('Pick one first'); return false; }
+        if (sel.value === 'got') { if (!tg || !inRange(tg)) return false; reportCatch(tg, S.me); }
+        else { const h = hunterOf(S.me); if (h && !inRange(h)) return false; reportCatch(S.me, h); }
+      } }],
+    });
+  }
   if (my === 'h') {
     const targets = initialRunners().filter(id => !S.caught[id]);
     if (!targets.length) return toast('No runners left to catch');
@@ -1443,7 +1528,7 @@ $('#l-players').addEventListener('click', e => {
     if (isHost()) pubState({ teams: { ...(S.room.teams || {}), [id]: team } }); else { pubMe({ team }); render(); }
     return;
   }
-  const b = e.target.closest('[data-role]'); if (b) setRole(b.dataset.role);
+  const b = e.target.closest('[data-role]'); if (b && !mode().assassin) setRole(b.dataset.role);
 });
 $('#l-even').addEventListener('click', () => {
   const rs = lobbyPlayers().filter(p => roleOf(p.id) === 'r').sort(() => Math.random() - .5);
