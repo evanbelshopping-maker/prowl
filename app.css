@@ -292,3 +292,11 @@ ul.presets li span{font-size:12px;color:var(--mut)}
 /* assassin */
 .chip.asn{background:#2a1a12;border-color:#93361f;color:var(--h);cursor:default}
 .role.asn{font-size:15px;line-height:1.15;max-width:44vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+/* blackout, loadout */
+#black{position:fixed;inset:0;z-index:5;background:repeating-linear-gradient(0deg,#0b0c0e 0 3px,#121417 3px 6px);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;text-align:center;padding:24px;color:#9ba3ad}
+#black b{font-size:34px;letter-spacing:.12em;color:var(--h)}
+#black strong{font-size:44px;color:var(--ink);font-weight:900}
+#black small{font-size:13px;max-width:26ch}
+.load{background:var(--panel2);border:1px solid var(--line);border-radius:16px;padding:12px;margin-bottom:16px}
+.load .pwgrid{margin:6px 0 10px}

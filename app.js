@@ -28,7 +28,13 @@ const POWERS = {
   decoy: { name: 'Decoy', side: 'r', desc: 'Your next ping shows a spot you pick on the map.' },
   radar: { name: 'Radar', side: 'h', desc: 'Ping every runner right now.' },
   sniff: { name: 'Sniff', side: 'h', desc: 'See how far the nearest runner is, for 20 seconds.' },
+  smoke: { name: 'Smoke screen', side: 'r', desc: 'Your next ping is a big fuzzy circle, not an exact spot.' },
+  double: { name: 'Double ping', side: 'r', desc: 'Your next ping shows two pins: the real you and a fake.' },
+  scout: { name: 'Scout', side: 'r', desc: 'See every hunter live for 10 seconds.' },
+  blackout: { name: 'Blackout', side: 'h', desc: 'Runners lose their map for 60 seconds.' },
+  quick: { name: 'Quick ping', side: 'h', desc: 'The next ping comes a minute early.' },
 };
+const SMOKE_R = 150, QUICK_WARN = 20000, BLACKOUT = 60000, SCOUT = 10000;
 const CP_R = 25, CP_HOLD = 10000, CP_MAX = 8;   // checkpoint radius (m), time to hold it (ms), most checkpoints
 const SQUADS = ['Blue', 'Green', 'Purple', 'Pink'];
 const OPTS = [
@@ -42,7 +48,7 @@ const OPTS = [
   { k: 'fin',  label: 'Final zone size', vals: [1, .75, .5, .33, .2, -1], shapes: ['square', 'draw'], lab: x => x === -1 ? 'Draw it' : x === 1 ? 'No shrink' : Math.round(x * 100) + '%' },   // -1: the host draws the final zone
 ];
 const SHAPES = [['circle', 'Circle'], ['square', 'Square'], ['draw', 'Draw your own']];
-const DEFAULTS = { mode: 'pack', head: 3, ping: 3, dur: 30, r0: 700, r1: 150, nsq: 2, shape: 'circle', poly: null, sq: 600, fin: .5, center: null, frenzy: 0, range: 0, cps: null, pw: { on: 0, ghost: 1, decoy: 1, radar: 1, sniff: 1, uses: 1 } };
+const DEFAULTS = { mode: 'pack', head: 3, ping: 3, dur: 30, r0: 700, r1: 150, nsq: 2, shape: 'circle', poly: null, sq: 600, fin: .5, center: null, frenzy: 0, range: 0, cps: null, pw: { on: 0, ghost: 1, decoy: 1, radar: 1, sniff: 1, smoke: 1, double: 1, scout: 1, blackout: 1, quick: 1, uses: 1 } };
 const COUNTDOWN = 3600;   // 3-2-1 before the head start
 
 /* ---------- helpers ---------- */
@@ -62,6 +68,7 @@ const fmt = ms => { ms = Math.max(0, ms); const s = Math.ceil(ms / 1000), h = Ma
 const ago = ms => ms < 60000 ? Math.max(0, Math.round(ms / 1000)) + 's ago' : Math.round(ms / 60000) + 'm ago';
 const dist = (a, b) => { const R = 6371000, t = Math.PI / 180, la1 = a[0] * t, la2 = b[0] * t, dl = (b[0] - a[0]) * t, dn = (b[1] - a[1]) * t; const h = Math.sin(dl / 2) ** 2 + Math.cos(la1) * Math.cos(la2) * Math.sin(dn / 2) ** 2; return 2 * R * Math.asin(Math.sqrt(h)); };
 const fuzz = (p, r) => { const d = r * Math.sqrt(Math.random()), th = Math.random() * 2 * Math.PI; return [p[0] + d * Math.cos(th) / 111320, p[1] + d * Math.sin(th) / (111320 * Math.cos(p[0] * Math.PI / 180))]; };
+const fuzzRing = (p, r0, r1) => { const d = r0 + Math.random() * (r1 - r0), th = Math.random() * 2 * Math.PI; return [p[0] + d * Math.cos(th) / 111320, p[1] + d * Math.sin(th) / (111320 * Math.cos(p[0] * Math.PI / 180))]; };
 const mLabel = m => m >= 1000 ? (m / 1000).toFixed(m % 1000 ? 1 : 0) + ' km' : Math.round(m) + ' m';
 const b64 = u => { let s = ''; for (let i = 0; i < u.length; i++) s += String.fromCharCode(u[i]); return btoa(s); };
 const unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
@@ -73,7 +80,7 @@ const S = {
   room: null, players: {}, caught: {}, seen: new Set(),
   loc: null, locErr: null, watch: null, lastPub: 0, lastPing: null, warned: null,
   clients: [], view: null, wake: null, mk: {}, mapFit: null, waitTimer: null, outBeep: 0,
-  cpd: {}, hold: {}, picking: null, sniffUntil: 0,
+  cpd: {}, hold: {}, picking: null, sniffUntil: 0, scoutUntil: 0, blackUntil: 0, quick: {}, qkey: '',
   track: [], trackRound: null, trPub: 0, tracks: {}, replay: null,
 };
 
@@ -139,7 +146,7 @@ function onState(m) {
   const fresh = !S.room || S.room.round !== m.round;
   S.room = m;
   clearTimeout(S.waitTimer);
-  if (fresh) { S.caught = {}; S.cpd = {}; S.hold = {}; S.lastPing = null; S.warned = null; S.mapFit = null; S.picking = null; S.sniffUntil = 0; }
+  if (fresh) { S.caught = {}; S.cpd = {}; S.hold = {}; S.lastPing = null; S.warned = null; S.mapFit = null; S.picking = null; S.sniffUntil = 0; S.scoutUntil = 0; S.blackUntil = 0; S.quick = {}; S.qkey = ''; schedMemo.key = ''; }
   for (const [id, c] of Object.entries(m.caught || {})) addCatch(id, c.by, c.at, m.round);
   for (const [i, c] of Object.entries(m.cpd || {})) addCp(+i, c.by, c.at, m.round);
   for (const p of Object.values(S.players)) mergeFromPlayer(p);
@@ -167,6 +174,11 @@ function mergeFromPlayer(p) {
   if (p.caught) addCatch(p.id, p.caught.by, p.caught.at, p.caught.round);
   for (const c of p.claims || []) addCatch(c.target, p.id, c.at, c.round);
   for (const c of p.cps || []) addCp(c.i, p.id, c.at, c.round);
+  for (const q of p.qp || []) addQuick(q.i, q.tm, q.round);
+}
+function addQuick(i, tm, round) {
+  if (!S.room || round !== S.room.round || S.quick[i]) return false;
+  S.quick[i] = tm; S.qkey = JSON.stringify(S.quick); return true;
 }
 function onEvent(m) {
   if (!m || !m.eid || S.seen.has(m.eid)) return;
@@ -174,6 +186,31 @@ function onEvent(m) {
   if (m.k === 'catch') addCatch(m.target, m.by, m.at, m.round);
   if (m.k === 'cp') addCp(m.i, m.by, m.at, m.round);
   if (m.k === 'radar' && S.room && m.round === S.room.round) onRadar(m);
+  if (m.k === 'quick' && addQuick(m.i, m.tm, m.round) && now() - m.at < 30000) {
+    const sec = Math.max(1, Math.round((m.tm - now()) / 1000));
+    toast(`Quick ping! The next ping is in ${sec} seconds.`, 'h'); beep(880, .3); say(`Quick ping. The next ping is in ${sec} seconds.`);
+  }
+  if (m.k === 'blackout' && S.room && m.round === S.room.round) onBlackout(m);
+}
+function onBlackout(m) {
+  if (now() - m.at > BLACKOUT) return;
+  const hit = !S.caught[S.me] && (isAsn() ? targetOf(m.by) === S.me : roleOf(S.me) === 'r');
+  if (hit) { S.blackUntil = Math.max(S.blackUntil, m.at + BLACKOUT); toast('Blackout! Your map is jammed for 60 seconds.', 'h'); beep(220, .5); say('Blackout! Your map is jammed for one minute.'); }
+  else if (m.by === S.me) toast(isAsn() ? 'Blackout sent. Your target\u2019s map is jammed.' : 'Blackout sent. Runners can\u2019t see their maps for 60 seconds.');
+  else if (roleOf(S.me) === 'h' && !isAsn()) toast(`${nameOf(m.by)} used Blackout. Runners are flying blind for 60 seconds.`);
+}
+/* each player picks 2 powers per side in the lobby (kept on this phone) */
+function loadoutFor(side) {
+  const pw = pwSet(), allowed = Object.keys(POWERS).filter(k => pw[k] && (side === 'a' || POWERS[k].side === side));
+  const pick = (LS.get('prowl.load', {})[side] || []).filter(k => allowed.includes(k)).slice(0, 2);
+  for (const k of allowed) { if (pick.length >= 2) break; if (!pick.includes(k)) pick.push(k); }
+  return { pick, allowed };
+}
+function pickPower(side, k) {
+  const all = LS.get('prowl.load', {}), cur = loadoutFor(side).pick;
+  if (cur.includes(k)) return toast('Tap a different power to swap it in');
+  all[side] = [...cur.slice(-1), k];   // keep the newer of your two, swap out the older
+  LS.set('prowl.load', all); render();
 }
 /* ---------- tracks (for the replay and distance stats) ---------- */
 // Each phone records its own path during the hunt: [seconds since start, lat*1e5, lng*1e5]
@@ -341,6 +378,7 @@ function addCatch(target, by, at, round) {
   S.caught[target] = { by, at };
   const recent = now() - at < 90000;
   if (target === S.me) {
+    S.blackUntil = 0; S.scoutUntil = 0;
     pubMe({ caught: { by, at, round } });
     if (recent) {
       pocket(false);
@@ -392,7 +430,7 @@ const nameOf = id => S.players[id]?.name || 'Someone';
 let schedMemo = { key: '', v: null };
 function T() {
   const r = S.room, s = r.settings, start = r.startAt || now();
-  const key = start + '|' + s.head + '|' + s.ping + '|' + s.dur + '|' + (s.frenzy ? 1 : 0);
+  const key = start + '|' + s.head + '|' + s.ping + '|' + s.dur + '|' + (s.frenzy ? 1 : 0) + '|' + S.qkey;
   if (schedMemo.key === key) return schedMemo.v;
   const hunt = start + s.head * MIN, every = s.ping * MIN, end = hunt + s.dur * MIN;
   const fs = s.frenzy ? Math.max(hunt + every, end - Math.min(5, s.dur / 3) * MIN) : null;
@@ -400,6 +438,10 @@ function T() {
   for (let x = hunt; x < (fs ?? end) - 500; x += every) { pings.push(x); reg.push(x); }
   if (fs) for (let x = fs; x < end - 500; x += .5 * MIN) if (!pings.length || x - pings[pings.length - 1] > 1000) pings.push(x);
   const steps = fs ? Math.max(1, reg.length) : Math.max(1, reg.length - 1);   // the last regular ping reaches the final size
+  for (const [i, tm] of Object.entries(S.quick)) {   // Quick ping: that ping (and its zone step) happens early
+    const old = pings[i]; if (old == null || tm >= old) continue;
+    pings[i] = tm; const j = reg.indexOf(old); if (j >= 0) reg[j] = tm;
+  }
   const v = { start, hunt, every, end, fs, pings, reg, steps };
   schedMemo = { key, v };
   return v;
@@ -593,6 +635,27 @@ function usePower(k) {
   } else if (k === 'sniff') {
     if (n < t.hunt) return toast('Sniff unlocks when the head start ends');
     pwSpend('sniff'); S.sniffUntil = n + 20000; say('Sniffing for runners.');
+  } else if (k === 'smoke' || k === 'double') {
+    if (nextPingAt(n) == null && n >= t.hunt) return toast('There are no more pings this hunt');
+    const f = k === 'smoke' ? ['sk', 'sr'] : ['wk', 'wr'];
+    if (me[f[1]] === rd && me[f[0]] === kNext) return toast(`${POWERS[k].name} is already set for the next ping`);
+    pwSpend(k, { [f[0]]: kNext, [f[1]]: rd });
+    toast(k === 'smoke' ? 'Smoke screen on. Your next ping will be a fuzzy circle.' : 'Double ping on. Your next ping shows a fake pin too.'); say(POWERS[k].name + ' on.');
+  } else if (k === 'scout') {
+    pwSpend('scout'); S.scoutUntil = n + SCOUT; beep(660, .2); say(isAsn() ? 'Scouting your hunter.' : 'Scouting the hunters.');
+  } else if (k === 'blackout') {
+    if (n < t.hunt) return toast('Blackout unlocks when the head start ends');
+    const ev = { k: 'blackout', eid: rid(10), by: S.me, at: n, round: rd };
+    pwSpend('blackout'); pub('e', ev, false); onEvent(ev); beep(330, .3);
+  } else if (k === 'quick') {
+    if (n < t.hunt) return toast('Quick ping unlocks when the head start ends');
+    const i = pingIdx(n) + 1, next = t.pings[i];
+    if (next == null) return toast('There are no more pings this hunt');
+    if (S.quick[i]) return toast('The next ping is already coming early');
+    if (next - n <= QUICK_WARN + 5000) return toast('The next ping is almost here already');
+    const tm = Math.max(n + QUICK_WARN, next - MIN), mine = (S.players[S.me]?.qp || []).filter(q => q.round === rd);
+    const ev = { k: 'quick', eid: rid(10), by: S.me, i, tm, at: n, round: rd };
+    pwSpend('quick', { qp: [...mine, { i, tm, round: rd }] }); pub('e', ev, false); onEvent(ev);
   }
   render();
 }
@@ -633,16 +696,17 @@ function seen(p) {
   const my = roleOf(S.me), their = roleOf(p.id);
   if (!r || r.phase === 'lobby' || outcome() || my === 'x') return live && { kind: 'live', pos: live };
   if (their === 'x') return null;
+  if (S.scoutUntil > n && my === 'r' && live && (isAsn() ? p.id === hunterOf(S.me) : their === 'h')) return { kind: 'live', pos: live, scout: true };
   if (isAsn()) {
     if (p.id !== targetOf(S.me) || n < T().hunt) return null;
     if (live && outside(live)) return { kind: 'live', pos: live, out: true };
-    return p.pr === r.round && p.pl ? { kind: 'ping', pos: p.pl, age: n - p.pt, fog: 0, ghost: p.pgk != null && p.pgk === p.pk } : null;
+    return p.pr === r.round && p.pl ? { kind: 'ping', pos: p.pl, age: n - p.pt, fog: p.pfk === p.pk ? SMOKE_R : 0, ghost: p.pgk != null && p.pgk === p.pk, pos2: p.p2k === p.pk ? p.p2 : null } : null;
   }
   if (my === their) return my === 'r' && mode().squads && squadOf(p.id) !== squadOf(S.me) ? null : live && { kind: 'live', pos: live };
   if (n < T().hunt) return null;
   if (my === 'h' && live && outside(live)) return { kind: 'live', pos: live, out: true };
   if ((my === 'h') || (my === 'r' && mode().twoWay)) {
-    if (p.pr === r.round && p.pl) return { kind: 'ping', pos: p.pl, age: n - p.pt, fog: their === 'r' ? mode().fog || 0 : 0, ghost: p.pgk != null && p.pgk === p.pk };
+    if (p.pr === r.round && p.pl) return { kind: 'ping', pos: p.pl, age: n - p.pt, fog: their === 'r' ? Math.max(mode().fog || 0, p.pfk === p.pk ? SMOKE_R : 0) : 0, ghost: p.pgk != null && p.pgk === p.pk, pos2: their === 'r' && p.p2k === p.pk ? p.p2 : null };
   }
   return null;
 }
@@ -846,13 +910,17 @@ function drawPlayers() {
     keep.add(p.id);
     const role = roleOf(p.id);
     const cls = ['pin', role, v.kind === 'me' ? 'me' : '', v.kind === 'ping' ? 'ping' : '', v.out ? 'out' : ''].join(' ') + (role === 'r' ? tcls(p.id) : '');
-    const label = v.kind === 'me' ? 'You' : v.kind === 'ping' ? `${p.name} \u00b7 ${ago(v.age)}${v.ghost ? ' \u00b7 ghosted' : ''}` : v.out ? `${p.name} \u00b7 outside zone` : p.name;
+    const label = v.kind === 'me' ? 'You' : v.kind === 'ping' ? `${p.name} \u00b7 ${ago(v.age)}${v.ghost ? ' \u00b7 ghosted' : ''}` : v.scout ? `${p.name} \u00b7 scouted` : v.out ? `${p.name} \u00b7 outside zone` : p.name;
     const html = `<div class="${cls}">${esc(initials(p.name))}<span class="plabel">${esc(label)}</span></div>`;
-    let m = S.mk[p.id];
-    if (!m) { m = S.mk[p.id] = L.marker(v.pos, { icon: L.divIcon({ className: 'pinw', html, iconSize: [34, 34], iconAnchor: [17, 17] }), zIndexOffset: v.kind === 'me' ? 1000 : 0, keyboard: false }).addTo(map); m._h = html; }
-    else { m.setLatLng(v.pos); if (m._h !== html) { m.setIcon(L.divIcon({ className: 'pinw', html, iconSize: [34, 34], iconAnchor: [17, 17] })); m._h = html; } }
-    if (v.fog) { (fogs[p.id] ||= L.circle(v.pos, { radius: v.fog, color: '#2fc4ff', weight: 2, dashArray: '4 6', fillOpacity: .12, interactive: false }).addTo(map)).setLatLng(v.pos).setRadius(v.fog); }
-    else if (fogs[p.id]) { fogs[p.id].remove(); delete fogs[p.id]; }
+    const spots = [[p.id, v.pos]]; if (v.pos2) spots.push([p.id + '~2', v.pos2]);   // Double ping: two identical pins
+    for (const [key, pos] of spots) {
+      keep.add(key);
+      let m = S.mk[key];
+      if (!m) { m = S.mk[key] = L.marker(pos, { icon: L.divIcon({ className: 'pinw', html, iconSize: [34, 34], iconAnchor: [17, 17] }), zIndexOffset: v.kind === 'me' ? 1000 : 0, keyboard: false }).addTo(map); m._h = html; }
+      else { m.setLatLng(pos); if (m._h !== html) { m.setIcon(L.divIcon({ className: 'pinw', html, iconSize: [34, 34], iconAnchor: [17, 17] })); m._h = html; } }
+      if (v.fog) { (fogs[key] ||= L.circle(pos, { radius: v.fog, color: '#2fc4ff', weight: 2, dashArray: '4 6', fillOpacity: .12, interactive: false }).addTo(map)).setLatLng(pos).setRadius(v.fog); }
+      else if (fogs[key]) { fogs[key].remove(); delete fogs[key]; }
+    }
   }
   for (const id of Object.keys(S.mk)) if (!keep.has(id)) { S.mk[id].remove(); delete S.mk[id]; }
   for (const id of Object.keys(fogs)) if (!keep.has(id)) { fogs[id].remove(); delete fogs[id]; }
@@ -969,7 +1037,7 @@ function draw() {
     keepAwake(v === 'game');
   }
   if (S.pocket && v !== 'game') pocket(false);
-  if (v !== 'game') $('#count').hidden = true;
+  if (v !== 'game') { $('#count').hidden = true; $('#black').hidden = true; }
   if (v === 'home') drawHome();
   if (v === 'lobby') drawLobby();
   if (v === 'edit') drawEdit();
@@ -1035,10 +1103,20 @@ function drawLobby() {
   const extraHtml =
     `<div class="setting"><small>Final frenzy</small><p class="sdesc">Last 5 minutes: pings every 30 seconds and the zone jumps to its final size.</p>${seg('frenzy', [0, 1], s.frenzy ? 1 : 0, x => x ? 'On' : 'Off')}</div>` +
     `<div class="setting"><small>Catch range</small><p class="sdesc">A catch only counts if the two phones are this close.</p>${seg('range', [0, 20, 35, 50], s.range | 0, x => x ? x + ' m' : 'Off')}</div>` +
-    `<div class="setting"><small>Power-ups</small><p class="sdesc">One-time abilities for each player.</p>${seg('pw.on', [0, 1], pw.on ? 1 : 0, x => x ? 'On' : 'Off')}` +
+    `<div class="setting"><small>Power-ups</small><p class="sdesc">Turn on the powers allowed this round. Each player then picks 2 of them under Your powers.</p>${seg('pw.on', [0, 1], pw.on ? 1 : 0, x => x ? 'On' : 'Off')}` +
     (pw.on ? `<div class="pwgrid">${Object.entries(POWERS).map(([k, P]) => `<button class="mode pwopt ${pw[k] ? 'on' : ''}" data-set="pw.${k}" data-val="toggle" ${dis} aria-pressed="${pw[k] ? 'true' : 'false'}"><b>${P.name} <em class="${P.side}">${P.side === 'r' ? 'Runners' : 'Hunters'}</em></b><span>${P.desc}</span></button>`).join('')}</div>` +
       `<small class="sub">Uses of each power</small>${seg('pw.uses', [1, 2, 3], pw.uses, x => x + (x === 1 ? ' use' : ' uses'))}` : '') + `</div>`;
   const html = modeHtml + optHtml + extraHtml;
+  const ld = $('#l-load'); ld.hidden = !pw.on;
+  if (pw.on) {
+    const sides = mode().assassin ? [['a', 'Pick 2 powers']] : [['r', 'When you\u2019re a runner, pick 2'], ['h', 'When you\u2019re a hunter, pick 2']];
+    const lh = `<small>Your powers</small><p class="sdesc">${mode().assassin ? 'Choose the two you\u2019ll take into the hunt.' : 'Choose two for each side. You get the ones for whichever side you\u2019re on, even if you switch.'}</p>` + sides.map(([sd, lab]) => {
+      const { pick, allowed } = loadoutFor(sd);
+      if (!allowed.length) return `<small class="sub">${lab}</small><p class="sdesc">The host turned these off.</p>`;
+      return `<small class="sub">${allowed.length <= 2 ? lab.replace(/, pick 2|Pick 2 powers/, 'you get') : lab}</small><div class="pwgrid">${allowed.map(k => `<button class="mode pwopt ${pick.includes(k) ? 'on' : ''}" data-load="${sd}:${k}" aria-pressed="${pick.includes(k)}"><b>${POWERS[k].name}${mode().assassin ? ` <em class="${POWERS[k].side}">${POWERS[k].side === 'r' ? 'Hide' : 'Hunt'}</em>` : ''}</b><span>${POWERS[k].desc}</span></button>`).join('')}</div>`;
+    }).join('');
+    if (ld._h !== lh) { ld.innerHTML = lh; ld._h = lh; }
+  }
   if ($('#l-settings')._h !== html) { $('#l-settings').innerHTML = html; $('#l-settings')._h = html; }
   const poly = shape !== 'circle';
   $('#l-zlabel').textContent = poly ? 'Zone border' : 'Zone center';
@@ -1080,6 +1158,9 @@ function drawGame() {
     $('#count-s').textContent = isAsn() ? (my === 'r' ? `Your target is ${nameOf(targetOf(S.me))}. Someone is hunting you too.` : '') : my === 'h' ? 'You\u2019re a hunter. Stay put during the head start.' : my === 'r' ? 'You\u2019re a runner. Get ready to run.' : '';
   }
   $('#g-voice').textContent = 'Voice: ' + (voiceOn() ? 'on' : 'off');
+  const blind = S.blackUntil > n && my !== 'x';
+  $('#black').hidden = !blind;
+  if (blind) $('#black-t').textContent = fmt(S.blackUntil - n);
   $('#g-phase').textContent = pre ? (my === 'h' ? 'Released in' : 'Head start') : 'Hunt ends in';
   $('#g-time').textContent = fmt((pre ? t.hunt : t.end) - n);
   const nextP = pre ? t.hunt : (nextPingAt(n) ?? t.end);
@@ -1108,12 +1189,13 @@ function drawGame() {
   cpEl.hidden = !M.cps;
   if (M.cps) cpEl.textContent = `Checkpoints ${Object.keys(S.cpd).length}/${(r.settings.cps || []).length}`;
   // power-ups
-  const pw = pwSet(), mine = pw.on && my !== 'x' ? Object.keys(POWERS).filter(k => pw[k] && (M.assassin || POWERS[k].side === my)) : [];
+  const pw = pwSet(), mine = pw.on && my !== 'x' ? loadoutFor(M.assassin ? 'a' : my).pick : [];
   const meRec = S.players[S.me] || {}, kNext = pre ? 0 : pingIdx(n) + 1;
   const pwHtml = mine.map(k => {
     const left = pwLeft(k);
-    const armed = (k === 'ghost' && meRec.gr === r.round && meRec.gk === kNext) || (k === 'decoy' && meRec.dr === r.round && meRec.dk === kNext) || (k === 'decoy' && S.picking) || (k === 'sniff' && S.sniffUntil > n);
-    const locked = n < t.start || ((k === 'radar' || k === 'sniff') && pre);
+    const armed = (k === 'ghost' && meRec.gr === r.round && meRec.gk === kNext) || (k === 'decoy' && meRec.dr === r.round && meRec.dk === kNext) || (k === 'decoy' && S.picking) || (k === 'sniff' && S.sniffUntil > n)
+      || (k === 'smoke' && meRec.sr === r.round && meRec.sk === kNext) || (k === 'double' && meRec.wr === r.round && meRec.wk === kNext) || (k === 'scout' && S.scoutUntil > n);
+    const locked = n < t.start || (['radar', 'sniff', 'blackout', 'quick'].includes(k) && pre);
     return `<button class="pwb ${POWERS[k].side}${armed ? ' armed' : ''}" data-pw="${k}" ${left <= 0 || locked || armed ? 'disabled' : ''}><b>${POWERS[k].name}</b><span>${armed ? 'Active' : left > 0 ? left + ' left' : 'Used'}</span></button>`;
   }).join('');
   const pwEl = $('#g-powers'); pwEl.hidden = !mine.length;
@@ -1125,6 +1207,7 @@ function drawGame() {
   if (S.locErr) { alert = S.locErr; cls = 'info'; }
   else if (S.picking) { alert = 'Tap the map where you want your decoy ping to show.'; cls = 'info'; }
   else if (holdI != null) { alert = `Capturing checkpoint ${+holdI + 1}\u2026 stay here ${Math.max(0, Math.ceil((CP_HOLD - (n - S.hold[holdI])) / 1000))} s`; cls = 'info'; }
+  else if (S.scoutUntil > n) { alert = `Scout: ${isAsn() ? 'your hunter is' : 'hunters are'} on your map for ${Math.ceil((S.scoutUntil - n) / 1000)} s.`; cls = 'info'; }
   else if (S.sniffUntil > n) {
     const rs = (isAsn() ? [targetOf(S.me)] : initialRunners()).filter(id => id && !S.caught[id]).map(id => S.players[id]).filter(p => p?.loc && fresh(p) && S.loc);
     const d = rs.length ? Math.min(...rs.map(p => dist([S.loc.lat, S.loc.lng], [p.loc.lat, p.loc.lng]))) : null;
@@ -1274,8 +1357,15 @@ function doPing(k, first) {
   if (S.loc && role !== 'x') {
     let pl = [S.loc.lat, S.loc.lng];
     if (role === 'r' && me.dr === rd && me.dk === k && me.dpos) pl = me.dpos;   // Decoy
-    if (M.fog && role === 'r') pl = fuzz(pl, M.fog * 0.85);
-    pubMe({ pk: k, pr: rd, pl, plr: rd, pt: now(), pgk: null });
+    const smoke = role === 'r' && me.sr === rd && me.sk === k, dbl = role === 'r' && me.wr === rd && me.wk === k;
+    let p2 = null;
+    if (dbl) {   // a fake spot 150-300 m away, inside the zone if possible; which pin is real is random
+      for (let i = 0; i < 12; i++) { p2 = fuzzRing(pl, 150, 300); if (!outside(p2)) break; }
+      if (Math.random() < .5) [pl, p2] = [p2, pl];
+    }
+    if (M.fog && role === 'r') { pl = fuzz(pl, M.fog * 0.85); if (p2) p2 = fuzz(p2, M.fog * .85); }
+    if (smoke) { pl = fuzz(pl, SMOKE_R * .85); if (p2) p2 = fuzz(p2, SMOKE_R * .85); }
+    pubMe({ pk: k, pr: rd, pl, plr: rd, pt: now(), pgk: null, pfk: smoke ? k : null, p2: dbl ? p2.map(x => +x.toFixed(6)) : null, p2k: dbl ? k : null });
   }
   if (first && now() - (T().pings[k] ?? 0) > 15000) return;   // reopened the app mid-interval: no fanfare
   if (k === 0 && isAsn() && role === 'r') { toast('The hunt is on! First ping: your target is on your map.', 'h'); beep(440, .4); say('The hunt is on. Your target is on your map.'); return; }
@@ -1535,6 +1625,7 @@ $('#l-even').addEventListener('click', () => {
   const teams = {}, at = now(); rs.forEach((p, i) => { teams[p.id] = { n: i % nsq(), at }; });
   pubState({ teams }); toast('Runners split into ' + nsq() + ' squads');
 });
+$('#l-load').addEventListener('click', e => { const b = e.target.closest('[data-load]'); if (!b) return; const [sd, k] = b.dataset.load.split(':'); pickPower(sd, k); });
 $('#l-settings').addEventListener('click', e => {
   const b = e.target.closest('[data-set]'); if (!b || b.disabled) return;
   setSetting(b.dataset.set, ['mode', 'shape'].includes(b.dataset.set) || b.dataset.val === 'toggle' ? b.dataset.val : +b.dataset.val);

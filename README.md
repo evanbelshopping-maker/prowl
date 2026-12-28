@@ -20,7 +20,8 @@ Keep the app open on screen during a hunt: iPhones pause web apps when locked.
 
 ## Round options
 - Modes: Pack, Elimination, Fog, Duel, Squads, Assassin (secret targets, last one standing), Checkpoints (runners must reach every checkpoint the host places).
-- Power-ups (optional, host picks which): Ghost and Decoy for runners, Radar and Sniff for hunters.
+- Power-ups (optional): the host picks which are allowed, then each player picks 2 per side.
+  Runners: Ghost, Decoy, Smoke screen, Double ping, Scout. Hunters: Radar, Sniff, Blackout, Quick ping.
 - Final zone: a percentage of the border, or draw your own final zone and the border morphs into it.
 - Final frenzy (optional): last 5 minutes ping every 30 seconds and the zone drops to its final size.
 - Catch range (optional): a catch only counts when the two phones are close enough.
