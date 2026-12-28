@@ -38,7 +38,7 @@ const OPTS = [
   { k: 'r1',   label: 'Final zone (radius)', vals: [50, 100, 150, 250, 400, 600], unit: 'm', shapes: ['circle'] },
   { k: 'nsq',  label: 'Number of squads', vals: [2, 3, 4], unit: 'squads', only: 'squads' },
   { k: 'sq',   label: 'Square size (each side)', vals: [200, 400, 600, 1000, 1500, 2500], unit: 'm', shapes: ['square'] },
-  { k: 'fin',  label: 'Final zone size', vals: [1, .75, .5, .33, .2], shapes: ['square', 'draw'], lab: x => x === 1 ? 'No shrink' : Math.round(x * 100) + '%' },
+  { k: 'fin',  label: 'Final zone size', vals: [1, .75, .5, .33, .2, -1], shapes: ['square', 'draw'], lab: x => x === -1 ? 'Draw it' : x === 1 ? 'No shrink' : Math.round(x * 100) + '%' },   // -1: the host draws the final zone
 ];
 const SHAPES = [['circle', 'Circle'], ['square', 'Square'], ['draw', 'Draw your own']];
 const DEFAULTS = { mode: 'pack', head: 3, ping: 3, dur: 30, r0: 700, r1: 150, nsq: 2, shape: 'circle', poly: null, sq: 600, fin: .5, center: null, frenzy: 0, range: 0, cps: null, pw: { on: 0, ghost: 1, decoy: 1, radar: 1, sniff: 1, uses: 1 } };
@@ -375,7 +375,7 @@ function T() {
   const pings = [], reg = [];
   for (let x = hunt; x < (fs ?? end) - 500; x += every) { pings.push(x); reg.push(x); }
   if (fs) for (let x = fs; x < end - 500; x += .5 * MIN) if (!pings.length || x - pings[pings.length - 1] > 1000) pings.push(x);
-  const steps = fs ? Math.max(1, reg.length) : Math.max(1, Math.floor(s.dur / s.ping));
+  const steps = fs ? Math.max(1, reg.length) : Math.max(1, reg.length - 1);   // the last regular ping reaches the final size
   const v = { start, hunt, every, end, fs, pings, reg, steps };
   schedMemo = { key, v };
   return v;
@@ -392,8 +392,53 @@ function shrinkAt(n) {   // 0 = starting size, 1 = final size
 function radiusAt(n) { const s = S.room.settings; return s.r0 - (s.r0 - Math.min(s.r1, s.r0)) * shrinkAt(n); }
 function nextRadius(n) { const s = S.room.settings; if (S.room.phase === 'lobby') return Math.min(s.r1, s.r0); const x = nextPingAt(n); return radiusAt(x ?? n); }
 /* Square and drawn zones shrink toward their middle, keeping their shape. */
-function scaleAt(n) { return 1 - (1 - (S.room.settings.fin ?? .5)) * shrinkAt(n); }
-function nextScale(n) { if (S.room.phase === 'lobby') return S.room.settings.fin ?? .5; const x = nextPingAt(n); return scaleAt(x ?? n); }
+function scaleAt(n) { return 1 - (1 - finF()) * shrinkAt(n); }
+const finF = () => { const f = S.room.settings.fin ?? .5; return f > 0 ? f : .5; };
+/* A drawn final zone: the border morphs into it step by step. */
+const drawnFinal = () => { const s = S.room?.settings; return !!s && s.fin === -1 && (s.fpoly?.length || 0) >= 3 && isPoly(); };
+function zonePolyAt(n) { return drawnFinal() ? morphAt(shrinkAt(n)) : polyAt(scaleAt(n)); }
+function nextZonePoly(n) {
+  if (S.room.phase === 'lobby') return drawnFinal() ? S.room.settings.fpoly : polyAt(finF());
+  const x = nextPingAt(n); return zonePolyAt(x ?? n);
+}
+const nextShrink = n => S.room.phase === 'lobby' ? 1 : shrinkAt(nextPingAt(n) ?? n);
+function areaOf(pts) {   // square metres, roughly
+  const k = 111320, cos = Math.cos(pts[0][0] * Math.PI / 180); let a = 0;
+  for (let i = 0; i < pts.length; i++) { const [y1, x1] = pts[i], [y2, x2] = pts[(i + 1) % pts.length]; a += (x1 * y2 - x2 * y1); }
+  return Math.abs(a / 2) * k * k * cos;
+}
+let morphMemo = { key: '', A: null, B: null };
+function morphPair() {
+  const s = S.room.settings, key = JSON.stringify([s.poly, s.fpoly]);
+  if (morphMemo.key === key) return morphMemo;
+  const N = 144, cos = Math.cos(s.poly[0][0] * Math.PI / 180);
+  const resample = pts => {   // N points evenly spaced along the outline
+    const segs = pts.map((p, i) => { const q = pts[(i + 1) % pts.length]; return Math.hypot(q[0] - p[0], (q[1] - p[1]) * cos); });
+    const total = segs.reduce((a, b) => a + b, 0) || 1, out = [];
+    let i = 0, acc = 0;
+    for (let j = 0; j < N; j++) {
+      const d = j / N * total;
+      while (i < pts.length - 1 && acc + segs[i] < d) acc += segs[i++];
+      const p = pts[i], q = pts[(i + 1) % pts.length], f = segs[i] ? (d - acc) / segs[i] : 0;
+      out.push([p[0] + (q[0] - p[0]) * f, p[1] + (q[1] - p[1]) * f]);
+    }
+    return out;
+  };
+  const signed = pts => { let a = 0; for (let i = 0; i < pts.length; i++) { const [y1, x1] = pts[i], [y2, x2] = pts[(i + 1) % pts.length]; a += x1 * y2 - x2 * y1; } return a; };
+  const A = resample(s.poly);
+  let B = resample(signed(s.poly) * signed(s.fpoly) < 0 ? [...s.fpoly].reverse() : s.fpoly);
+  let best = 0, bestD = Infinity;   // line the two outlines up so corners travel the shortest way
+  for (let sh = 0; sh < N; sh++) {
+    let d = 0; for (let i = 0; i < N; i++) { const a = A[i], b = B[(i + sh) % N]; d += (a[0] - b[0]) ** 2 + ((a[1] - b[1]) * cos) ** 2; }
+    if (d < bestD) { bestD = d; best = sh; }
+  }
+  B = A.map((_, i) => B[(i + best) % N]);
+  return (morphMemo = { key, A, B });
+}
+function morphAt(f) {
+  if (f <= 0) return S.room.settings.poly;
+  if (f >= 1) return S.room.settings.fpoly;
+  const { A, B } = morphPair(); return A.map((a, i) => [a[0] + (B[i][0] - a[0]) * f, a[1] + (B[i][1] - a[1]) * f]); }
 function centroid(pts) {
   let a = 0, x = 0, y = 0;
   for (let i = 0; i < pts.length; i++) {
@@ -521,7 +566,7 @@ function tagGap(id) {
 }
 const center = () => isPoly() ? centroid(S.room.settings.poly) : (S.room?.settings?.center || (S.loc ? [S.loc.lat, S.loc.lng] : null));
 const outside = pos => {
-  if (isPoly()) return !inPoly(pos, polyAt(scaleAt(now())));
+  if (isPoly()) return !inPoly(pos, zonePolyAt(now()));
   const c = center(); return !!c && dist(pos, c) > radiusAt(now());
 };
 
@@ -662,7 +707,7 @@ const fogs = {};
 map.on('click', e => {
   const pt = [+e.latlng.lat.toFixed(6), +e.latlng.lng.toFixed(6)];
   if (S.view === 'edit') {
-    if (S.editShape === 'draw') { S.draft.push(pt); render(); }
+    if (S.editShape === 'draw' || S.editShape === 'final') { S.draft.push(pt); render(); }
     if (S.editShape === 'cps') { if (S.draft.length >= CP_MAX) toast(`Up to ${CP_MAX} checkpoints`); else { S.draft.push(pt); render(); } }
     return;
   }
@@ -678,13 +723,14 @@ function openEditor(shape, pts, follow = false) {
   render();
   setTimeout(() => {
     map.invalidateSize();
-    if (S.draft.length >= 2) fitPts(S.draft, 140, 190, 18, 1.7);   // leave room to drag corners outward and to turn the map
+    if (shape === 'final' && isPoly()) fitPts(S.room.settings.poly, 140, 190, 18, 1.15);
+    else if (S.draft.length >= 2) fitPts(S.draft, 140, 190, 18, 1.7);   // leave room to drag corners outward and to turn the map
     else { const c = S.loc ? [S.loc.lat, S.loc.lng] : center(); if (c) map.setView(c, Math.max(map.getZoom(), 16)); }
   }, 80);
 }
 function closeEditor() { S.editing = false; edLine.remove(); edMk.forEach(m => m.remove()); edMk = []; render(); }
 function drawEdit() {
-  const d = S.draft, cps = S.editShape === 'cps', draw = S.editShape === 'draw' || cps;
+  const d = S.draft, cps = S.editShape === 'cps', fin = S.editShape === 'final', draw = S.editShape === 'draw' || cps || fin;
   if (cps) edLine.remove(); else edLine.setLatLngs(d).addTo(map);
   if (edMk.length !== d.length) {
     edMk.forEach(m => m.remove());
@@ -694,8 +740,10 @@ function drawEdit() {
       return m;
     });
   } else edMk.forEach((m, i) => m.setLatLng(d[i]));
-  $('#e-title').textContent = cps ? 'Place checkpoints' : draw ? 'Draw your border' : 'Adjust your square';
-  $('#e-hint').textContent = cps
+  $('#e-title').textContent = cps ? 'Place checkpoints' : fin ? 'Draw the final zone' : draw ? 'Draw your border' : 'Adjust your square';
+  $('#e-hint').textContent = fin
+    ? (d.length < 3 ? `Tap inside the yellow border to drop corners where the game should end up (${d.length} so far, need at least 3).` : `${d.length} corners. Drag them to where the zone should finish, or Clear and tap your own. Keep it inside the border.`)
+    : cps
     ? (d.length ? `${d.length} checkpoint${d.length === 1 ? '' : 's'}. Tap to add more (3 to 6 works well), drag to move. Keep them inside the zone.` : 'Tap the map to drop checkpoints inside your zone. Runners have to reach every one.')
     : draw
     ? (d.length < 3 ? `Tap the map to drop corners around your play area (${d.length} so far, need at least 3).` : `${d.length} corners. Tap to add more, or drag any corner to move it.`)
@@ -712,14 +760,15 @@ function circlePts(c, r) {
 }
 function drawZone() {
   const r = S.room, c = r && center();
-  if (!c || S.view === 'home' || S.view === 'wait' || (S.view === 'edit' && S.editShape !== 'cps')) { zoneMask.setLatLngs([]); zoneNow.remove(); zoneNext.remove(); zonePolyNow.remove(); zonePolyNext.remove(); return; }
+  if (!c || S.view === 'home' || S.view === 'wait' || (S.view === 'edit' && S.editShape !== 'cps' && S.editShape !== 'final')) { zoneMask.setLatLngs([]); zoneNow.remove(); zoneNext.remove(); zonePolyNow.remove(); zonePolyNext.remove(); return; }
   const world = [[85, -180], [85, 180], [-85, 180], [-85, -180]], n = S.replay ? S.room.startAt + S.replay.t : now();
   if (isPoly()) {
     zoneNow.remove(); zoneNext.remove();
-    const f = scaleAt(n), nf = nextScale(n), cur = polyAt(f);
+    const cur = zonePolyAt(n), editing = S.view === 'edit';
     zoneMask.setLatLngs([world, cur]);
     zonePolyNow.setLatLngs(cur).addTo(map);
-    if (nf < f - .001 && !outcome()) zonePolyNext.setLatLngs(polyAt(nf)).addTo(map); else zonePolyNext.remove();
+    const shrinks = r.phase === 'lobby' ? (drawnFinal() || finF() < 1) : nextShrink(n) > shrinkAt(n) + .0001 && (drawnFinal() || finF() < 1);
+    if (shrinks && !editing && !outcome()) zonePolyNext.setLatLngs(nextZonePoly(n)).addTo(map); else zonePolyNext.remove();
     return;
   }
   zonePolyNow.remove(); zonePolyNext.remove();
@@ -778,7 +827,7 @@ function fitZone() {
   const h = map.getSize().y;
   const bottom = S.view === 'game' ? 200 : (S.view === 'lobby' || S.view === 'over') ? Math.round(h * .66) + 10 : 40;
   const top = S.view === 'game' ? 90 : 20;
-  fitPts(isPoly() ? polyAt(scaleAt(now())) : circlePts(c, radiusAt(now())), top, bottom);
+  fitPts(isPoly() ? zonePolyAt(now()) : circlePts(c, radiusAt(now())), top, bottom);
 }
 
 /* ---------- replay ---------- */
@@ -935,6 +984,8 @@ function drawLobby() {
   $('#l-centerme').hidden = !host || poly;
   $('#l-editzone').hidden = !host || !poly;
   $('#l-editzone').textContent = isPoly() ? 'Edit border' : 'Draw border';
+  $('#l-editfinal').hidden = !host || !poly || s.fin !== -1;
+  if (poly && drawnFinal()) $('#l-center').textContent += ` \u00b7 final zone drawn (${Math.round(areaOf(s.fpoly) / areaOf(s.poly) * 100)}% of the area)`;
   $('#l-start').hidden = !host; $('#l-wait').hidden = host;
   $('#l-cprow').hidden = !mode().cps;
   const ncp = (s.cps || []).length;
@@ -980,7 +1031,9 @@ function drawGame() {
   sqEl.hidden = !M.squads;
   if (M.squads) sqEl.innerHTML = squadStandings().map(q => `<span class="sqp t${q.n}">${SQUADS[q.n]} ${q.left}</span>`).join('');
   $('#g-zoneinfo').textContent = isPoly()
-    ? 'Zone ' + Math.round(scaleAt(n) * 100) + '%' + (nextScale(n) < scaleAt(n) - .001 ? ' \u2192 ' + Math.round(nextScale(n) * 100) + '%' : '')
+    ? (drawnFinal()
+      ? (() => { const a0 = areaOf(S.room.settings.poly), a = areaOf(zonePolyAt(n)), b = areaOf(nextZonePoly(n)); return 'Zone ' + Math.round(a / a0 * 100) + '%' + (b < a - 1 ? ' \u2192 ' + Math.round(b / a0 * 100) + '%' : ''); })()
+      : 'Zone ' + Math.round(scaleAt(n) * 100) + '%' + (scaleAt(nextPingAt(n) ?? n) < scaleAt(n) - .001 ? ' \u2192 ' + Math.round(scaleAt(nextPingAt(n) ?? n) * 100) + '%' : ''))
     : 'Zone ' + mLabel(radiusAt(n)) + (nextRadius(n) < radiusAt(n) - 1 ? ' \u2192 ' + mLabel(nextRadius(n)) : '');
 
   // checkpoints tally
@@ -1199,6 +1252,10 @@ function setSetting(k, v) {
     const c = isPoly() ? centroid(cur.poly) : cur.center || (S.loc ? [S.loc.lat, S.loc.lng] : null);
     if (c) { pubState({ settings: { ...cur, sq: v, poly: squarePts(c, v, cur.sqRot || 0) } }); setTimeout(fitZone, 50); return; }
   }
+  if (k === 'fin' && v === -1) {
+    if (!isPoly()) return toast('Set the border first');
+    return openEditor('final', cur.fpoly?.length >= 3 ? cur.fpoly : polyAt(.5).map(p => [+p[0].toFixed(6), +p[1].toFixed(6)]));   // start from a half-size copy
+  }
   if (k.startsWith('pw.')) {
     const f = k.slice(3), pw = { ...DEFAULTS.pw, ...(cur.pw || {}) };
     pw[f] = v === 'toggle' ? (pw[f] ? 0 : 1) : v;
@@ -1210,6 +1267,13 @@ function setSetting(k, v) {
   if (k === 'center' || k === 'shape') setTimeout(fitZone, 50);
 }
 function saveBorder() {
+  if (S.editShape === 'final') {
+    if (S.draft.length < 3) return toast('The final zone needs at least 3 corners');
+    const fpoly = S.draft.map(p => [+p[0].toFixed(6), +p[1].toFixed(6)]);
+    if (fpoly.some(p => !inPoly(p, S.room.settings.poly))) return toast('Keep every corner inside the border');
+    pubState({ settings: { ...S.room.settings, fin: -1, fpoly } });
+    closeEditor(); setTimeout(fitZone, 120); return;
+  }
   if (S.editShape === 'cps') {
     if (!S.draft.length) return toast('Place at least one checkpoint');
     pubState({ settings: { ...S.room.settings, cps: S.draft.map(p => [+p[0].toFixed(6), +p[1].toFixed(6)]) } });
@@ -1244,6 +1308,11 @@ function startHunt() {
   if (shp !== 'circle' && !isPoly()) return fail('Draw your border first. It needs at least 3 corners.');
   const c = shp !== 'circle' ? centroid(S.room.settings.poly).map(x => +x.toFixed(6)) : S.room.settings.center || (S.loc ? [+S.loc.lat.toFixed(6), +S.loc.lng.toFixed(6)] : null);
   if (!c) return fail('Prowl needs your location (or tap the map) to place the zone.');
+  if (shp !== 'circle' && S.room.settings.fin === -1) {
+    const fp = S.room.settings.fpoly;
+    if (!fp || fp.length < 3) return fail('Draw the final zone first, or pick a percentage.');
+    if (fp.some(p => !inPoly(p, S.room.settings.poly))) return fail('The final zone sticks out of the border. Tap Edit final zone and drag it back inside.');
+  }
   if (mode().cps) {
     const cps = S.room.settings.cps || [];
     if (!cps.length) return fail('Place at least one checkpoint first.');
@@ -1358,6 +1427,7 @@ $('#l-settings').addEventListener('click', e => {
   setSetting(b.dataset.set, ['mode', 'shape'].includes(b.dataset.set) || b.dataset.val === 'toggle' ? b.dataset.val : +b.dataset.val);
 });
 $('#l-take').addEventListener('click', takeOver);
+$('#l-editfinal').addEventListener('click', () => setSetting('fin', -1));
 $('#l-editzone').addEventListener('click', () => { const s = S.room.settings; openEditor(s.shape === 'square' ? 'square' : 'draw', isPoly() ? s.poly : []); });
 $('#e-undo').addEventListener('click', () => { S.draft.pop(); render(); });
 $('#e-clear').addEventListener('click', () => { S.draft = []; render(); });
@@ -1417,5 +1487,5 @@ if ('serviceWorker' in navigator && location.protocol === 'https:') {
 }
 
 // test hook
-window.__prowl = S; window.__map = map; window.__T = T; window.__radius = radiusAt;
+window.__prowl = S; window.__map = map; window.__T = T; window.__radius = radiusAt; window.__zone = n => zonePolyAt(n);
 }

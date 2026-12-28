@@ -17,7 +17,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;600;800;900&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="vendor/leaflet.css">
-<link rel="stylesheet" href="app.css?v=10">
+<link rel="stylesheet" href="app.css?v=11">
 </head>
 <body>
 <div id="map"></div>
@@ -125,6 +125,7 @@
     <div><small id="l-zlabel">Zone center</small><span id="l-center"></span></div>
     <button id="l-centerme" class="btn sm">Use my spot</button>
     <button id="l-editzone" class="btn sm" hidden>Draw border</button>
+    <button id="l-editfinal" class="btn sm" hidden>Edit final zone</button>
   </div>
 
   <p id="l-err" class="err" hidden></p>
@@ -241,6 +242,6 @@
 <script>window.__LTouchZoom = L.Map.TouchZoom; /* keep the map's own pinch-zoom; the rotate add-on replaces it */</script>
 <script src="vendor/leaflet-rotate.js"></script>
 <script src="vendor/mqtt.min.js"></script>
-<script src="app.js?v=10"></script>
+<script src="app.js?v=11"></script>
 </body>
 </html>
