@@ -34,6 +34,9 @@ const POWERS = {
   blackout: { name: 'Blackout', side: 'h', desc: 'Runners lose their map for 60 seconds.' },
   quick: { name: 'Quick ping', side: 'h', desc: 'The next ping comes a minute early.' },
 };
+const MODE_IC = { pack: 'i-paw', elim: 'i-skull', fog: 'i-fog', duel: 'i-duel', squads: 'i-team', assassin: 'i-target', points: 'i-flag' };
+const POW_IC = { ghost: 'i-ghost', decoy: 'i-pin', radar: 'i-radar', sniff: 'i-nose', smoke: 'i-cloud', double: 'i-two', scout: 'i-eye', blackout: 'i-moon', quick: 'i-bolt' };
+const POW_SHORT = { ghost: 'Skip your next ping', decoy: 'Fake ping where you tap', radar: 'Ping every runner now', sniff: 'Distance to nearest runner', smoke: 'Next ping is a fuzzy circle', double: 'Real pin plus a fake one', scout: 'See hunters live for 10 s', blackout: 'Runners\u2019 maps go dark for 1 min', quick: 'Next ping a minute early' };
 const SMOKE_R = 150, QUICK_WARN = 20000, BLACKOUT = 60000, SCOUT = 10000;
 const CP_R = 25, CP_HOLD = 10000, CP_MAX = 8;   // checkpoint radius (m), time to hold it (ms), most checkpoints
 const SQUADS = ['Blue', 'Green', 'Purple', 'Pink'];
@@ -53,6 +56,7 @@ const COUNTDOWN = 3600;   // 3-2-1 before the head start
 
 /* ---------- helpers ---------- */
 const $ = s => document.querySelector(s);
+const ico = (id, c = '') => `<svg class="ico ${c}"><use href="#${id}"/></svg>`;
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const now = () => Date.now();
 const LS = {
@@ -1023,14 +1027,17 @@ function render() { if (!rq) { rq = true; requestAnimationFrame(() => { rq = fal
 function pickView() {
   if (!S.code) return 'home';
   if (!S.room) return 'wait';
-  if (S.room.phase === 'lobby') return S.editing && isHost() ? 'edit' : 'lobby';
+  if (S.room.phase === 'lobby') return S.editing && isHost() ? 'edit' : S.setOpen ? 'settings' : 'lobby';
   return outcome() ? 'over' : 'game';
 }
 function draw() {
   const v = pickView();
   if (v !== S.view) {
     S.view = v;
-    for (const id of ['home', 'wait', 'lobby', 'edit', 'game', 'over']) $('#' + id).hidden = id !== v;
+    for (const id of ['home', 'wait', 'lobby', 'settings', 'edit', 'game', 'over']) $('#' + id).hidden = id !== v;
+    $('#l-top').hidden = v !== 'lobby';
+    if (v !== 'lobby' && $('#m-load')) closeModal();
+    if (v === 'game' || v === 'over' || v === 'home') S.setOpen = false;
     $('#l-north').hidden = v !== 'lobby';
     if (v !== 'edit' && edMk.length) { edLine.remove(); edMk.forEach(m => m.remove()); edMk = []; S.editing = false; }
     if (v !== 'edit') setTimeout(() => { map.invalidateSize(); if (v === 'game' || v === 'over' || (v === 'lobby' && center())) fitZone(); }, 60);
@@ -1039,7 +1046,8 @@ function draw() {
   if (S.pocket && v !== 'game') pocket(false);
   if (v !== 'game') { $('#count').hidden = true; $('#black').hidden = true; }
   if (v === 'home') drawHome();
-  if (v === 'lobby') drawLobby();
+  if (v === 'lobby' || v === 'settings') drawLobby();
+  if (v === 'settings') drawSettings();
   if (v === 'edit') drawEdit();
   if (v === 'game') drawGame();
   if (v === 'over') { drawOver(); recordStats(); }
@@ -1061,8 +1069,56 @@ function playerRow(p, extra) {
   const tags = (p.id === S.me ? '<span class="tag">you</span>' : '') + (S.room?.host === p.id ? '<span class="tag">host</span>' : '');
   return `<li><div class="av ${role}${role === 'r' ? tcls(p.id) : ''}">${esc(initials(p.name))}</div><div class="pinfo"><b>${esc(p.name)}${tags}</b>${extra}</div></li>`;
 }
+function zoneSummary(s) {
+  const shape = s.shape || 'circle';
+  if (shape === 'circle') return ['Zone \u00b7 circle', mLabel(s.r0).replace(/ m$/, '') + '\u2192' + mLabel(s.r1)];
+  const fin = s.fin === -1 ? ' \u2192 drawn' : s.fin === 1 ? '' : ' \u2192 ' + Math.round(s.fin * 100) + '%';
+  if (shape === 'square') return ['Zone \u00b7 square', mLabel(s.sq || 600) + fin];
+  return ['Zone \u00b7 drawn', isPoly() ? s.poly.length + ' corners' + fin : 'Not drawn yet'];
+}
+function loadHtml() {
+  const pw = pwSet();
+  if (!pw.on) return '<p class="sdesc">The host turned power-ups off.</p>';
+  const sides = mode().assassin ? [['a', 'Pick 2 powers']] : [['r', 'When you\u2019re a runner, pick 2'], ['h', 'When you\u2019re a hunter, pick 2']];
+  return `<p class="sdesc">${mode().assassin ? 'Choose the two you\u2019ll take into the hunt.' : 'Choose two for each side. You get the ones for whichever side you\u2019re on, even if you switch.'}</p>` + sides.map(([sd, lab]) => {
+    const { pick, allowed } = loadoutFor(sd);
+    if (!allowed.length) return `<div class="lbl">${lab.replace(/, pick 2/, '')}</div><p class="sdesc">The host turned these off.</p>`;
+    return `<div class="lbl">${allowed.length <= 2 ? lab.replace(/, pick 2|Pick 2 powers/, ', you get') : lab}</div><div class="pgrid">${allowed.map(k => powCard(k, pick.includes(k), `data-load="${sd}:${k}"`)).join('')}</div>`;
+  }).join('');
+}
+function powCard(k, on, attr) {
+  const P = POWERS[k];
+  return `<button class="pcard ${on ? 'on' : ''}" ${attr} aria-pressed="${on}"><i class="chk"></i><span class="top"><span class="pi ${P.side}">${ico(POW_IC[k])}</span><b>${P.name}</b></span><span class="d">${POW_SHORT[k]}</span></button>`;
+}
+function openLoadout() {
+  modal({ title: 'Your powers', body: `<div id="m-load">${loadHtml()}</div>`, actions: [{ label: 'Done', cls: 'btn primary' }] });
+  $('#m-body').onclick = e => {
+    const b = e.target.closest('[data-load]'); if (!b) return;
+    const [sd, k] = b.dataset.load.split(':'); pickPower(sd, k);
+    const m = $('#m-load'); if (m) m.innerHTML = m._h = loadHtml();
+  };
+}
+function openSettings(tab) {
+  S.setOpen = true; render();
+  setTimeout(() => goTab(tab || 'mode', true), 30);
+}
+function closeSettings() { S.setOpen = false; render(); }
+function goTab(tab, jump) {
+  const body = $('#s-body'), pane = body.querySelector(`[data-pane="${tab}"]`); if (!pane) return;
+  S.tabPin = { tab, until: now() + 900 };
+  body.scrollTo({ top: tab === 'mode' ? 0 : pane.offsetTop - 8, behavior: jump ? 'auto' : 'smooth' });
+  markTab(tab);
+}
+function markTab(tab) { for (const b of document.querySelectorAll('#s-tabs [data-tab]')) b.classList.toggle('a', b.dataset.tab === tab); }
+function spyTabs() {
+  if (S.tabPin && now() < S.tabPin.until) return markTab(S.tabPin.tab);
+  const body = $('#s-body'); let cur = 'mode';
+  for (const p of body.querySelectorAll('[data-pane]')) if (p.offsetTop - 60 <= body.scrollTop) cur = p.dataset.pane;
+  if (body.scrollTop + body.clientHeight >= body.scrollHeight - 4 && S.tabPin) cur = S.tabPin.tab;
+  markTab(cur);
+}
 function drawLobby() {
-  const r = S.room, host = isHost(), ps = lobbyPlayers();
+  const r = S.room, host = isHost(), ps = lobbyPlayers(), s = r.settings, M = mode(), pw = pwSet();
   $('#l-code').textContent = S.code;
   const others = ps.filter(p => p.id !== r.host), nReady = others.filter(p => p.ready === r.round).length;
   $('#l-count').textContent = ps.length + (others.length ? ` \u00b7 ${nReady} of ${others.length} ready` : '');
@@ -1073,68 +1129,104 @@ function drawLobby() {
   $('#l-locwarn').hidden = !S.locErr; $('#l-locwarn').textContent = S.locErr || '';
   const hostRec = S.players[r.host];
   $('#l-takeover').hidden = host || (hostRec && now() - hostRec.t < 75000 && !hostRec.left);
+  // match summary card
+  $('#l-micon').innerHTML = ico(MODE_IC[s.mode] || 'i-paw');
+  $('#l-mname').textContent = (MODES[s.mode] || MODES.pack).name;
+  $('#l-msettings').lastChild.textContent = host ? 'Match settings' : 'View rules';
+  const ncp = (s.cps || []).length;
+  const extras = [s.frenzy && 'Frenzy', s.range && `Catch ${s.range} m`, M.squads && `${nsq()} squads`, M.cps && `${ncp} checkpoint${ncp === 1 ? '' : 's'}`].filter(Boolean).join(' \u00b7 ') || 'None';
+  const tiles = [['Head start', s.head + ' min', 'time'], ['Pings every', s.ping + ' min', 'time'], ['Length', s.dur + ' min', 'time'], [...zoneSummary(s), 'zone'],
+    ['Power-ups', pw.on ? pw.uses + (pw.uses === 1 ? ' use each' : ' uses each') : 'Off', 'powers'], ['Extras', extras, 'extras']];
+  const sum = tiles.map(([k, v, tab]) => `<button class="st" data-tab="${tab}"><small>${k}</small><b>${esc(v)}</b></button>`).join('');
+  if ($('#l-sum')._h !== sum) { $('#l-sum').innerHTML = sum; $('#l-sum')._h = sum; }
+  const shape = s.shape || 'circle';
+  const zh = shape !== 'circle' && !isPoly() ? (host ? 'Draw the zone border next: Match settings \u203a Zone.' : 'The host is drawing the zone border.')
+    : M.cps && !ncp ? (host ? 'Place the checkpoints next: Match settings \u203a Zone.' : 'The host is placing checkpoints.') : '';
+  $('#l-zhint').hidden = !zh; $('#l-zhint').textContent = zh;
+  // players
   $('#l-players').innerHTML = ps.map(p => {
     const role = roleOf(p.id);
-    const rdy = p.id === r.host ? 'Starts the hunt' : p.ready === r.round ? '<b class="ok">Ready</b>' : '<span class="mut">Not ready</span>';
-    const gps = !p.loc ? ' \u00b7 <span class="bad">no location yet</span>' : p.loc.acc > 40 ? ` \u00b7 <span class="bad">weak GPS (\u00b1${p.loc.acc} m)</span>` : ` \u00b7 GPS \u00b1${p.loc.acc || '?'} m`;
-    const status = `<span>${rdy}${gps}</span>`;
-    let chip = mode().assassin ? '<span class="chip asn">Assassin</span>' : `<button class="chip ${role}" data-role="${esc(p.id)}" ${host ? '' : 'disabled'} aria-label="Role for ${esc(p.name)}">${role === 'h' ? 'Hunter' : 'Runner'}</button>`;
-    if (role === 'r' && mode().squads) {
+    const rdy = p.id === r.host ? '' : p.ready === r.round ? '<b class="ok">\u2713 Ready</b>' : '<span class="warn-t">Not ready</span>';
+    const gps = !p.loc ? '<span class="bad">no location yet</span>' : p.loc.acc > 40 ? `<span class="warn-t">weak GPS (\u00b1${p.loc.acc}\u00a0m)</span>` : `GPS\u00a0\u00b1${p.loc.acc || '?'}\u00a0m`;
+    const status = `<span>${rdy}${rdy ? ' \u00b7 ' : ''}${gps}</span>`;
+    let chip = M.assassin ? '<span class="chip asn">Assassin</span>'
+      : `<div class="seg2" role="group" aria-label="Role for ${esc(p.name)}">${['h', 'r'].map(x => `<button class="${role === x ? 'on ' + x : ''}" data-role="${esc(p.id)}" data-to="${x}" ${host ? '' : 'disabled'} aria-pressed="${role === x}">${x === 'h' ? 'Hunter' : 'Runner'}</button>`).join('')}</div>`;
+    if (role === 'r' && M.squads) {
       const n = squadOf(p.id);
       chip = `<button class="chip sq t${n}" data-team="${esc(p.id)}" ${host || p.id === S.me ? '' : 'disabled'} aria-label="Squad for ${esc(p.name)}">${SQUADS[n]}</button>` + chip;
     }
     return playerRow(p, status).replace('</li>', `<div class="chips">${chip}</div></li>`);
   }).join('');
-  $('#l-hosttools').hidden = !host;
-  $('#l-even').hidden = !mode().squads;
-  $('#l-shuffle').hidden = !!mode().assassin;
-  $('#l-sqtip').hidden = !mode().squads;
-  const s = r.settings;
-  const dis = host ? '' : 'disabled';
-  const modeHtml = `<div class="setting"><small>Game mode</small><div class="modes">${Object.entries(MODES).map(([k, m]) =>
-    `<button class="mode ${s.mode === k ? 'on' : ''}" data-set="mode" data-val="${k}" ${dis}><b>${m.name}</b><span>${m.desc}</span></button>`).join('')}</div></div>`;
-  const shape = s.shape || 'circle';
-  const shapeHtml = `<div class="setting"><small>Zone shape</small><div class="opts">${SHAPES.map(([k, l]) =>
-    `<button class="opt ${shape === k ? 'on' : ''}" data-set="shape" data-val="${k}" ${dis}>${l}</button>`).join('')}</div></div>`;
-  const optHtml = shapeHtml + OPTS.filter(o => (!o.only || o.only === s.mode) && (!o.shapes || o.shapes.includes(shape))).map(o => `<div class="setting"><small>${o.label}</small><div class="opts">${o.vals.map(x =>
-    `<button class="opt ${(s[o.k] ?? DEFAULTS[o.k]) === x ? 'on' : ''}" data-set="${o.k}" data-val="${x}" ${dis}>${o.lab ? o.lab(x) : o.unit === 'm' ? mLabel(x) : x + ' ' + o.unit}</button>`).join('')}</div></div>`).join('');
-  const pw = { ...DEFAULTS.pw, ...(s.pw || {}) };
-  const seg = (k, vals, cur, lab) => `<div class="opts">${vals.map(x => `<button class="opt ${cur === x ? 'on' : ''}" data-set="${k}" data-val="${x}" ${dis}>${lab(x)}</button>`).join('')}</div>`;
-  const extraHtml =
-    `<div class="setting"><small>Final frenzy</small><p class="sdesc">Last 5 minutes: pings every 30 seconds and the zone jumps to its final size.</p>${seg('frenzy', [0, 1], s.frenzy ? 1 : 0, x => x ? 'On' : 'Off')}</div>` +
-    `<div class="setting"><small>Catch range</small><p class="sdesc">A catch only counts if the two phones are this close.</p>${seg('range', [0, 20, 35, 50], s.range | 0, x => x ? x + ' m' : 'Off')}</div>` +
-    `<div class="setting"><small>Power-ups</small><p class="sdesc">Turn on the powers allowed this round. Each player then picks 2 of them under Your powers.</p>${seg('pw.on', [0, 1], pw.on ? 1 : 0, x => x ? 'On' : 'Off')}` +
-    (pw.on ? `<div class="pwgrid">${Object.entries(POWERS).map(([k, P]) => `<button class="mode pwopt ${pw[k] ? 'on' : ''}" data-set="pw.${k}" data-val="toggle" ${dis} aria-pressed="${pw[k] ? 'true' : 'false'}"><b>${P.name} <em class="${P.side}">${P.side === 'r' ? 'Runners' : 'Hunters'}</em></b><span>${P.desc}</span></button>`).join('')}</div>` +
-      `<small class="sub">Uses of each power</small>${seg('pw.uses', [1, 2, 3], pw.uses, x => x + (x === 1 ? ' use' : ' uses'))}` : '') + `</div>`;
-  const html = modeHtml + optHtml + extraHtml;
-  const ld = $('#l-load'); ld.hidden = !pw.on;
+  $('#l-even').hidden = !host || !M.squads;
+  $('#l-shuffle').hidden = !host || !!M.assassin;
+  $('#l-sqtip').hidden = !M.squads;
+  // your powers
+  $('#l-loadrow').hidden = !pw.on;
   if (pw.on) {
-    const sides = mode().assassin ? [['a', 'Pick 2 powers']] : [['r', 'When you\u2019re a runner, pick 2'], ['h', 'When you\u2019re a hunter, pick 2']];
-    const lh = `<small>Your powers</small><p class="sdesc">${mode().assassin ? 'Choose the two you\u2019ll take into the hunt.' : 'Choose two for each side. You get the ones for whichever side you\u2019re on, even if you switch.'}</p>` + sides.map(([sd, lab]) => {
-      const { pick, allowed } = loadoutFor(sd);
-      if (!allowed.length) return `<small class="sub">${lab}</small><p class="sdesc">The host turned these off.</p>`;
-      return `<small class="sub">${allowed.length <= 2 ? lab.replace(/, pick 2|Pick 2 powers/, 'you get') : lab}</small><div class="pwgrid">${allowed.map(k => `<button class="mode pwopt ${pick.includes(k) ? 'on' : ''}" data-load="${sd}:${k}" aria-pressed="${pick.includes(k)}"><b>${POWERS[k].name}${mode().assassin ? ` <em class="${POWERS[k].side}">${POWERS[k].side === 'r' ? 'Hide' : 'Hunt'}</em>` : ''}</b><span>${POWERS[k].desc}</span></button>`).join('')}</div>`;
-    }).join('');
-    if (ld._h !== lh) { ld.innerHTML = lh; ld._h = lh; }
+    const picks = (M.assassin ? ['a'] : ['r', 'h']).flatMap(sd => loadoutFor(sd).pick);
+    const ch = picks.map(k => `<span class="pc ${POWERS[k].side}">${ico(POW_IC[k])}${POWERS[k].name}</span>`).join('') || '<span class="mut">None allowed this round</span>';
+    if ($('#l-pchips')._h !== ch) { $('#l-pchips').innerHTML = ch; $('#l-pchips')._h = ch; }
   }
-  if ($('#l-settings')._h !== html) { $('#l-settings').innerHTML = html; $('#l-settings')._h = html; }
+  const ml = $('#m-load');
+  if (ml && !$('#modal').hidden) { const h = loadHtml(); if (ml._h !== h) { ml.innerHTML = h; ml._h = h; } }
+  $('#l-start').hidden = !host; $('#l-wait').hidden = host;
+  if (shape === 'circle' && s.r1 >= s.r0) { $('#l-err').hidden = false; $('#l-err').textContent = 'The final zone is as big as the starting zone, so it won\u2019t shrink.'; }
+  else if ($('#l-err').dataset.sticky !== '1') $('#l-err').hidden = true;
+}
+function timeline(s) {
+  const fsM = s.frenzy ? Math.max(s.ping, s.dur - Math.min(5, s.dur / 3)) : null, total = s.head + s.dur;
+  const reg = []; for (let x = 0; x < (fsM ?? s.dur) - .01; x += s.ping) reg.push(x);
+  let nf = 0; if (fsM != null) for (let x = fsM; x < s.dur - .01; x += .5) if (!reg.length || x - reg[reg.length - 1] > .02) nf++;
+  const w = m => m / total * 100, pc = m => w(m).toFixed(2) + '%';
+  const hw = w(s.head), fw = fsM != null ? w(s.dur - fsM) : 0;
+  return `<div class="timeline"><small>HOW THE MATCH PLAYS OUT</small><div class="bar"><div class="b-head" style="width:${pc(s.head)}">${hw >= 20 ? 'Head start' : hw >= 9 ? 'Head' : ''}</div><div class="b-hunt">Hunt</div>${fsM != null ? `<div class="b-fr" style="width:${pc(s.dur - fsM)}">${fw >= 13 ? 'Frenzy' : ''}</div>` : ''}</div>` +
+    `<div class="ticks">${reg.map(x => `<i style="left:${pc(s.head + x)}"></i>`).join('')}${fsM != null ? `<b style="left:${pc(s.head + fsM)}"></b>` : ''}</div>` +
+    `<div class="legend"><span>Start</span><span><i class="tk"></i> ${reg.length} pings${nf ? ` + ${nf} in the frenzy` : ''}</span><span>${total} min</span></div></div>`;
+}
+const SHAPE_SVG = {
+  circle: '<svg class="ico big" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="2.2"/></svg>',
+  square: '<svg class="ico big" viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="17" height="17" rx="1.5" fill="none" stroke="currentColor" stroke-width="2.2"/></svg>',
+  draw: '<svg class="ico big" viewBox="0 0 24 24"><path d="M4 8l7-4.5 9 5.5-3 11-10-2.5z" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"/><g fill="currentColor"><circle cx="4" cy="8" r="2"/><circle cx="11" cy="3.5" r="2"/><circle cx="20" cy="9" r="2"/><circle cx="17" cy="20" r="2"/><circle cx="7" cy="17.5" r="2"/></g></svg>',
+};
+function drawSettings() {
+  const r = S.room, s = r.settings, host = isHost(), dis = host ? '' : 'disabled', pw = pwSet(), shape = s.shape || 'circle';
+  $('#s-title').textContent = host ? 'Match settings' : 'Match rules';
+  $('#l-presets').style.visibility = host ? '' : 'hidden';
+  $('#s-note').textContent = host ? 'Changes show up on everyone\u2019s phone right away' : 'Only the host can change these';
+  const lbl = t => `<div class="lbl">${t}</div>`;
+  const seg = (k, vals, cur, lab = x => x, unit = '') => `<div class="segs${unit ? ' u' : ''}" style="--n:${vals.every(x => String(lab(x)).length <= 3) || vals.length <= 4 ? vals.length : 3}">${vals.map(x => `<button class="opt ${cur === x ? 'on' : ''}" data-set="${k}" data-val="${x}" ${dis}>${lab(x)}</button>`).join('')}${unit ? `<span class="unit">${unit}</span>` : ''}</div>`;
+  const sw = (k, on, title, desc) => `<button class="tog" data-set="${k}" data-val="${on ? 0 : 1}" ${dis} role="switch" aria-checked="${!!on}"><span class="tx"><b>${title}</b><span>${desc}</span></span><i class="sw ${on ? 'on' : ''}"></i></button>`;
+  const put = (sel, html) => { const el = $(sel); if (el._h !== html) { el.innerHTML = html; el._h = html; } };
+  put('#s-mode', `<h3 class="shd">Game mode</h3>` + Object.entries(MODES).map(([k, m]) =>
+    `<button class="mdc ${s.mode === k ? 'on' : ''}" data-set="mode" data-val="${k}" ${dis}><span class="mi">${ico(MODE_IC[k])}</span><span class="tx"><b>${m.name}</b><span>${m.desc}</span></span><i class="radio"></i></button>`).join('') +
+    (s.mode === 'squads' ? lbl('Number of squads') + seg('nsq', [2, 3, 4], s.nsq ?? DEFAULTS.nsq, x => x + ' squads') : ''));
+  put('#s-time', `<h3 class="shd">Time</h3>` + timeline(s) +
+    lbl('Head start') + seg('head', OPTS[0].vals, s.head, x => x, 'min') +
+    lbl('Ping every') + seg('ping', OPTS[1].vals, s.ping, x => x, 'min') +
+    lbl('Hunt length') + seg('dur', OPTS[2].vals, s.dur, x => x, 'min') +
+    lbl('Final frenzy') + sw('frenzy', s.frenzy, 'Last 5 minutes go wild', 'Pings every 30 seconds and the zone jumps to its final size'));
+  put('#s-zone', `<h3 class="shd">Zone</h3>` + lbl('Shape') + `<div class="shapes">${SHAPES.map(([k, l]) => `<button class="shp ${shape === k ? 'on' : ''}" data-set="shape" data-val="${k}" ${dis}>${SHAPE_SVG[k]}<b>${l}</b></button>`).join('')}</div>` +
+    OPTS.filter(o => ['r0', 'r1', 'sq', 'fin'].includes(o.k) && o.shapes.includes(shape)).map(o => lbl(o.label) + seg(o.k, o.vals, s[o.k] ?? DEFAULTS[o.k], o.lab || mLabel)).join(''));
+  put('#s-extras', `<h3 class="shd">Extras</h3>` + lbl('Catch range') + `<p class="sdesc">A catch only counts if the two phones are this close.</p>` + seg('range', [0, 20, 35, 50], s.range | 0, x => x ? x + ' m' : 'Off'));
+  put('#s-powers', `<h3 class="shd">Power-ups</h3>` + sw('pw.on', pw.on, 'Use power-ups this round', 'Players each pick 2 of the allowed ones') +
+    (pw.on ? ['r', 'h'].map(sd => lbl(sd === 'r' ? 'Runner powers allowed' : 'Hunter powers allowed') + `<div class="pgrid">${Object.keys(POWERS).filter(k => POWERS[k].side === sd).map(k => powCard(k, !!pw[k], `data-set="pw.${k}" data-val="toggle" ${dis}`)).join('')}</div>`).join('') +
+      lbl('Uses of each power') + seg('pw.uses', [1, 2, 3], pw.uses) : ''));
+  // zone + checkpoints rows
   const poly = shape !== 'circle';
   $('#l-zlabel').textContent = poly ? 'Zone border' : 'Zone center';
   $('#l-center').textContent = poly
     ? (isPoly() ? `${s.poly.length} corners, ${polySize(s.poly)}` : (host ? 'Not drawn yet. Tap Draw border.' : 'The host is drawing it'))
-    : s.center ? (host ? 'Set. Tap the map to move it.' : 'Set by the host') : (host ? 'Your location at start, or tap the map' : 'The host\u2019s location at start');
+    : s.center ? (host ? 'Set. Tap the lobby map to move it.' : 'Set by the host') : (host ? 'Your spot at the start, or tap the lobby map' : 'The host\u2019s spot at the start');
+  if (poly && drawnFinal()) $('#l-center').textContent += ` \u00b7 final zone drawn (${Math.round(areaOf(s.fpoly) / areaOf(s.poly) * 100)}% of the area)`;
   $('#l-centerme').hidden = !host || poly;
   $('#l-editzone').hidden = !host || !poly;
   $('#l-editzone').textContent = isPoly() ? 'Edit border' : 'Draw border';
   $('#l-editfinal').hidden = !host || !poly || s.fin !== -1;
-  if (poly && drawnFinal()) $('#l-center').textContent += ` \u00b7 final zone drawn (${Math.round(areaOf(s.fpoly) / areaOf(s.poly) * 100)}% of the area)`;
-  $('#l-start').hidden = !host; $('#l-wait').hidden = host;
   $('#l-cprow').hidden = !mode().cps;
   const ncp = (s.cps || []).length;
   $('#l-cpinfo').textContent = ncp ? `${ncp} placed` : (host ? 'None yet. Tap Place checkpoints.' : 'The host is placing them');
   $('#l-cpedit').hidden = !host;
-  if (shape === 'circle' && s.r1 >= s.r0) { $('#l-err').hidden = false; $('#l-err').textContent = 'The final zone is as big as the starting zone, so it won\u2019t shrink.'; }
-  else if ($('#l-err').dataset.sticky !== '1') $('#l-err').hidden = true;
+  spyTabs();
 }
 function drawGame() {
   const r = S.room, n = now(), t = T(), my = roleOf(S.me), M = mode();
@@ -1167,22 +1259,27 @@ function drawGame() {
   const pingEl = $('#g-ping');
   pingEl.textContent = nextP < t.end ? fmt(nextP - n) : '\u2014';
   pingEl.classList.toggle('hot', nextP - n <= 30000 && nextP < t.end);
+  const prevP = pre ? t.start : ([...t.pings].reverse().find(x => x <= n) ?? t.hunt);
+  $('#g-pprog').style.width = (nextP < t.end ? Math.min(100, Math.max(0, (n - prevP) / Math.max(1, nextP - prevP) * 100)) : 100).toFixed(1) + '%';
   if (S.pocket) $('#pk-ping').textContent = nextP < t.end ? (pre ? 'Hunt starts in ' : 'Next ping in ') + fmt(nextP - n) : 'Hunt ends in ' + fmt(t.end - n);
 
   const runners = initialRunners();
   const left = runners.filter(id => !S.caught[id]).length;
   const hunters = gamePlayers().filter(p => roleOf(p.id) === 'h').length;
   $('#g-runners').textContent = left; $('#g-hunters').textContent = hunters;
-  $('#g-runners').parentElement.lastChild.textContent = M.assassin ? ' left' : ' running';
-  $('#g-hunters').parentElement.hidden = !!M.assassin;
+  $('#g-rlab').innerHTML = M.assassin ? 'players<br>left' : 'runners<br>left';
+  $('#g-htile').hidden = !!M.assassin;
+  $('.tally2').hidden = !M.squads && !M.cps;
+  const trayH = $('.tray').offsetHeight; if (trayH) $('.mapbtns').style.bottom = (trayH + 12) + 'px';
   const sqEl = $('#g-squads');
   sqEl.hidden = !M.squads;
   if (M.squads) sqEl.innerHTML = squadStandings().map(q => `<span class="sqp t${q.n}">${SQUADS[q.n]} ${q.left}</span>`).join('');
-  $('#g-zoneinfo').textContent = isPoly()
+  const zTxt = isPoly()
     ? (drawnFinal()
       ? (() => { const a0 = areaOf(S.room.settings.poly), a = areaOf(zonePolyAt(n)), b = areaOf(nextZonePoly(n)); return 'Zone ' + Math.round(a / a0 * 100) + '%' + (b < a - 1 ? ' \u2192 ' + Math.round(b / a0 * 100) + '%' : ''); })()
       : 'Zone ' + Math.round(scaleAt(n) * 100) + '%' + (scaleAt(nextPingAt(n) ?? n) < scaleAt(n) - .001 ? ' \u2192 ' + Math.round(scaleAt(nextPingAt(n) ?? n) * 100) + '%' : ''))
     : 'Zone ' + mLabel(radiusAt(n)) + (nextRadius(n) < radiusAt(n) - 1 ? ' \u2192 ' + mLabel(nextRadius(n)) : '');
+  $('#g-zoneinfo').innerHTML = esc(zTxt).replace(' \u2192 ', ' <br>\u2192 ');
 
   // checkpoints tally
   const cpEl = $('#g-cps');
@@ -1196,7 +1293,7 @@ function drawGame() {
     const armed = (k === 'ghost' && meRec.gr === r.round && meRec.gk === kNext) || (k === 'decoy' && meRec.dr === r.round && meRec.dk === kNext) || (k === 'decoy' && S.picking) || (k === 'sniff' && S.sniffUntil > n)
       || (k === 'smoke' && meRec.sr === r.round && meRec.sk === kNext) || (k === 'double' && meRec.wr === r.round && meRec.wk === kNext) || (k === 'scout' && S.scoutUntil > n);
     const locked = n < t.start || (['radar', 'sniff', 'blackout', 'quick'].includes(k) && pre);
-    return `<button class="pwb ${POWERS[k].side}${armed ? ' armed' : ''}" data-pw="${k}" ${left <= 0 || locked || armed ? 'disabled' : ''}><b>${POWERS[k].name}</b><span>${armed ? 'Active' : left > 0 ? left + ' left' : 'Used'}</span></button>`;
+    return `<button class="pwb ${POWERS[k].side}${armed ? ' armed' : ''}" data-pw="${k}" ${left <= 0 || locked || armed ? 'disabled' : ''}><span class="pi">${ico(POW_IC[k])}</span><span class="pt"><b>${POWERS[k].name}</b><span>${armed ? 'Active' : left > 0 ? left + ' left' : 'Used'}</span></span></button>`;
   }).join('');
   const pwEl = $('#g-powers'); pwEl.hidden = !mine.length;
   if (pwEl._h !== pwHtml) { pwEl.innerHTML = pwHtml; pwEl._h = pwHtml; }
@@ -1596,7 +1693,7 @@ $('#h-code').addEventListener('input', e => { $('#h-err').hidden = true; });
 $('#w-cancel').addEventListener('click', leave);
 $('#l-share').addEventListener('click', share);
 $('#l-copy').addEventListener('click', copyLink);
-$('#l-leave').addEventListener('click', leave);
+$('#l-leave').addEventListener('click', () => modal({ title: 'Leave this hunt?', body: '<p>You can rejoin later with the same code.</p>', actions: [{ label: 'Stay', cls: 'btn' }, { label: 'Leave', cls: 'btn hunt', run: leave }] }));
 $('#o-leave').addEventListener('click', leave);
 $('#g-leave').addEventListener('click', () => modal({ title: 'Leave this hunt?', body: '<p>You can rejoin later with the same code.</p>', actions: [{ label: 'Stay', cls: 'btn' }, { label: 'Leave', cls: 'btn hunt', run: leave }] }));
 $('#g-end').addEventListener('click', () => modal({ title: 'End the hunt for everyone?', actions: [{ label: 'Keep going', cls: 'btn' }, { label: 'End it', cls: 'btn hunt', run: () => pubState({ phase: 'over', winner: 'none', overAt: now() }) }] }));
@@ -1618,15 +1715,22 @@ $('#l-players').addEventListener('click', e => {
     if (isHost()) pubState({ teams: { ...(S.room.teams || {}), [id]: team } }); else { pubMe({ team }); render(); }
     return;
   }
-  const b = e.target.closest('[data-role]'); if (b && !mode().assassin) setRole(b.dataset.role);
+  const b = e.target.closest('[data-role]'); if (b && !b.disabled && !mode().assassin && roleOf(b.dataset.role) !== b.dataset.to) setRole(b.dataset.role);
 });
 $('#l-even').addEventListener('click', () => {
   const rs = lobbyPlayers().filter(p => roleOf(p.id) === 'r').sort(() => Math.random() - .5);
   const teams = {}, at = now(); rs.forEach((p, i) => { teams[p.id] = { n: i % nsq(), at }; });
   pubState({ teams }); toast('Runners split into ' + nsq() + ' squads');
 });
-$('#l-load').addEventListener('click', e => { const b = e.target.closest('[data-load]'); if (!b) return; const [sd, k] = b.dataset.load.split(':'); pickPower(sd, k); });
-$('#l-settings').addEventListener('click', e => {
+$('#l-powers').addEventListener('click', openLoadout);
+$('#l-msettings').addEventListener('click', () => openSettings('mode'));
+$('#l-sum').addEventListener('click', e => { const b = e.target.closest('[data-tab]'); if (b) openSettings(b.dataset.tab); });
+$('#s-done').addEventListener('click', closeSettings);
+$('#s-cancel').addEventListener('click', closeSettings);
+$('#s-tabs').addEventListener('click', e => { const b = e.target.closest('[data-tab]'); if (b) goTab(b.dataset.tab); });
+$('#s-body').addEventListener('scroll', spyTabs, { passive: true });
+for (const ev of ['touchstart', 'wheel']) $('#s-body').addEventListener(ev, () => { S.tabPin = null; }, { passive: true });
+$('#s-body').addEventListener('click', e => {
   const b = e.target.closest('[data-set]'); if (!b || b.disabled) return;
   setSetting(b.dataset.set, ['mode', 'shape'].includes(b.dataset.set) || b.dataset.val === 'toggle' ? b.dataset.val : +b.dataset.val);
 });

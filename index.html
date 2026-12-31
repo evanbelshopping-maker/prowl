@@ -17,9 +17,39 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;600;800;900&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="vendor/leaflet.css">
-<link rel="stylesheet" href="app.css?v=14">
+<link rel="stylesheet" href="app.css?v=15">
 </head>
 <body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-share" viewBox="0 0 24 24"><path d="M12 3v12M7 8l5-5 5 5M5 13v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="3" fill="none" stroke="currentColor" stroke-width="2.2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2" fill="none" stroke="currentColor" stroke-width="2.2"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2" fill="none" stroke="currentColor" stroke-width="2.2"/><path d="M12 2.5v3M12 18.5v3M21.5 12h-3M5.5 12h-3M18.7 5.3l-2.1 2.1M7.4 16.6l-2.1 2.1M18.7 18.7l-2.1-2.1M7.4 7.4L5.3 5.3" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></symbol>
+  <symbol id="i-paw" viewBox="0 0 24 24"><circle cx="7" cy="9" r="2.2" fill="currentColor"/><circle cx="12" cy="6.5" r="2.2" fill="currentColor"/><circle cx="17" cy="9" r="2.2" fill="currentColor"/><path d="M12 11c-3 0-5.5 3.3-5.5 5.6 0 1.8 1.5 2.4 3 2.4 1 0 1.7-.5 2.5-.5s1.5.5 2.5.5c1.5 0 3-.6 3-2.4C17.5 14.3 15 11 12 11z" fill="currentColor"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12z" fill="none" stroke="currentColor" stroke-width="2.2"/><circle cx="12" cy="12" r="2.8" fill="currentColor"/></symbol>
+  <symbol id="i-cloud" viewBox="0 0 24 24"><path d="M7 18h10a4 4 0 0 0 .6-7.95A6 6 0 0 0 6.2 10.5 3.8 3.8 0 0 0 7 18z" fill="currentColor"/></symbol>
+  <symbol id="i-two" viewBox="0 0 24 24"><circle cx="8" cy="10" r="4" fill="currentColor"/><circle cx="16" cy="14" r="4" fill="none" stroke="currentColor" stroke-width="2.2" stroke-dasharray="3 2.4"/></symbol>
+  <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2L4 14h7l-1 8 9-12h-7z" fill="currentColor"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z" fill="currentColor"/></symbol>
+  <symbol id="i-radar" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="12" r="4.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 12L18 6" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></symbol>
+  <symbol id="i-nose" viewBox="0 0 24 24"><path d="M4 12c3-5 13-5 16 0-3 5-13 5-16 0z" fill="none" stroke="currentColor" stroke-width="2.2"/><path d="M9 12h6" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></symbol>
+  <symbol id="i-ghost" viewBox="0 0 24 24"><path d="M5 20V10a7 7 0 0 1 14 0v10l-2.4-1.8L14.3 20 12 18.2 9.7 20l-2.3-1.8z" fill="currentColor"/><circle cx="9.5" cy="10.5" r="1.4" fill="#16191d"/><circle cx="14.5" cy="10.5" r="1.4" fill="#16191d"/></symbol>
+  <symbol id="i-pin" viewBox="0 0 24 24"><path d="M12 22s7-6.4 7-12a7 7 0 0 0-14 0c0 5.6 7 12 7 12z" fill="currentColor"/><circle cx="12" cy="10" r="2.6" fill="#16191d"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2.2"/><path d="M12 7v5l3 2" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></symbol>
+  <symbol id="i-zone" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2.2"/><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="2.5 2.5"/></symbol>
+  <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 2l2.2 7.8L22 12l-7.8 2.2L12 22l-2.2-7.8L2 12l7.8-2.2z" fill="currentColor"/></symbol>
+  <symbol id="i-target" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2.2"/><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="2.2"/><circle cx="12" cy="12" r="1.3" fill="currentColor"/></symbol>
+  <symbol id="i-flag" viewBox="0 0 24 24"><path d="M6 21V4M6 4h11l-2 4 2 4H6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/></symbol>
+  <symbol id="i-team" viewBox="0 0 24 24"><circle cx="8" cy="8" r="3" fill="currentColor"/><circle cx="16" cy="8" r="3" fill="currentColor"/><path d="M2.5 19c.5-3.5 3-5 5.5-5s5 1.5 5.5 5M10.5 19c.5-3.5 3-5 5.5-5s5 1.5 5.5 5" fill="none" stroke="currentColor" stroke-width="2.2"/></symbol>
+  <symbol id="i-fog" viewBox="0 0 24 24"><path d="M3 8h13M6 12h15M3 16h12" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></symbol>
+  <symbol id="i-duel" viewBox="0 0 24 24"><path d="M4 4l9 9M20 4l-9 9M7 17l-3 3M17 17l3 3M6 14l4 4M18 14l-4 4" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></symbol>
+  <symbol id="i-skull" viewBox="0 0 24 24"><path d="M12 3a8 8 0 0 0-5 14.2V20h10v-2.8A8 8 0 0 0 12 3z" fill="currentColor"/><circle cx="9" cy="11" r="1.8" fill="#16191d"/><circle cx="15" cy="11" r="1.8" fill="#16191d"/></symbol>
+  <symbol id="i-loc" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4" fill="currentColor"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/><circle cx="12" cy="12" r="7.5" fill="none" stroke="currentColor" stroke-width="2"/></symbol>
+  <symbol id="i-compass" viewBox="0 0 24 24"><path d="M12 3l3.5 9h-7z" fill="#e5483a"/><path d="M12 21l-3.5-9h7z" fill="#ddd"/></symbol>
+  <symbol id="i-phone" viewBox="0 0 24 24"><rect x="6" y="2.5" width="12" height="19" rx="3" fill="none" stroke="currentColor" stroke-width="2.2"/><path d="M10 18.5h4" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></symbol>
+</svg>
+
 <div id="map"></div>
 
 <!-- HOME -->
@@ -89,53 +119,69 @@
 
 <!-- LOBBY -->
 <button id="l-north" class="fab northbtn off" hidden aria-label="Turn map back to north up"><svg class="needle" viewBox="0 0 24 24"><path d="M12 2l4 10h-8z" class="nn"/><path d="M12 22l-4-10h8z" class="ns"/></svg></button>
-<section id="lobby" class="sheet" hidden>
+<div id="l-top" class="topbar" hidden>
+  <button id="l-leave" class="round" aria-label="Leave hunt"><svg class="ico"><use href="#i-back"/></svg></button>
+  <button id="l-copy" class="codepill" aria-label="Copy invite link"><small>CODE</small><b id="l-code"></b><svg class="ico mut"><use href="#i-copy"/></svg></button>
+  <button id="l-share" class="round y" aria-label="Invite friends"><svg class="ico"><use href="#i-share"/></svg></button>
+</div>
+<section id="lobby" class="sheet lobby" hidden>
   <div class="grab"></div>
-  <div class="code-row">
-    <div><small>Hunt code</small><b id="l-code"></b></div>
-    <div class="row">
-      <button id="l-copy" class="btn sm">Copy link</button>
-      <button id="l-share" class="btn sm primary">Invite</button>
-    </div>
-  </div>
-  <p class="net-line"><i class="dot"></i><span class="net">Connecting…</span></p>
   <p id="l-locwarn" class="warn" hidden></p>
-  <p class="tip"><b>Keep Prowl open during the hunt.</b> If you lock your phone, it stops sending your location and you miss pings. Tap <b>Pocket</b> in the game to black out the screen and put your phone away.</p>
+  <p id="l-takeover" class="warn" hidden>The host looks offline. <button id="l-take" class="link">Take over as host</button></p>
+  <div class="card match">
+    <div class="hrow">
+      <div class="mtitle"><div id="l-micon" class="mbadge"></div><div><small>THIS MATCH</small><b id="l-mname">Pack hunt</b></div></div>
+      <button id="l-msettings" class="btn primary sm"><svg class="ico"><use href="#i-gear"/></svg><span>Match settings</span></button>
+    </div>
+    <div id="l-sum" class="stats"></div>
+    <p id="l-zhint" class="fine" hidden></p>
+  </div>
+  <div class="sec"><h4>Players <span id="l-count" class="mut"></span></h4><span class="sec-act"><button id="l-even" class="link" hidden>Even squads</button><button id="l-shuffle" class="link">Random hunter</button></span></div>
+  <ul id="l-players" class="plist"></ul>
+  <p id="l-sqtip" class="fine" hidden>Squads: tap the colored squad button next to your name to switch squads.</p>
+  <div id="l-loadrow" class="card pwrow" hidden><div class="grow"><small>YOUR POWERS</small><div id="l-pchips" class="pwchips"></div></div><button id="l-powers" class="link">Change</button></div>
   <div class="row wrap tools">
     <button id="l-voice" class="btn sm">Voice: on</button>
     <button id="l-stats" class="btn sm">Leaderboard</button>
+    <span class="net-line"><i class="dot"></i><span class="net">Connecting…</span></span>
   </div>
-  <p id="l-takeover" class="warn" hidden>The host looks offline. <button id="l-take" class="link">Take over as host</button></p>
-
-  <h3>Players <span id="l-count" class="mut"></span></h3>
-  <ul id="l-players" class="plist"></ul>
-  <p id="l-sqtip" class="fine" hidden>Squads: tap the colored squad button next to your name to switch squads.</p>
-  <div id="l-hosttools" class="row wrap">
-    <button id="l-shuffle" class="btn sm">Pick a random hunter</button>
-    <button id="l-presets" class="btn sm">Saved rules</button>
-    <button id="l-even" class="btn sm" hidden>Even squads</button>
-    <span class="fine">Tap a role to switch it.</span>
+  <p class="tip"><b>Keep Prowl open during the hunt.</b> A locked phone stops sending its location and misses pings. Use <b>Pocket</b> in the game to black out the screen.</p>
+  <div class="lfoot">
+    <p id="l-err" class="err" hidden></p>
+    <button id="l-ready" class="btn big">I’m ready</button>
+    <button id="l-start" class="btn primary big">Start the hunt</button>
+    <p id="l-wait" class="sub">Waiting for the host to start…</p>
   </div>
-
-  <div id="l-load" class="setting load" hidden></div>
-  <h3>Rules</h3>
-  <div id="l-settings"></div>
-  <div class="zone-row" id="l-cprow" hidden>
-    <div><small>Checkpoints</small><span id="l-cpinfo"></span></div>
-    <button id="l-cpedit" class="btn sm">Place checkpoints</button>
+</section>
+<section id="settings" class="screen setp" hidden>
+  <div class="shead"><button id="s-cancel" class="link" aria-label="Back to the lobby"><svg class="ico"><use href="#i-back"/></svg>Back</button><h2 id="s-title">Match settings</h2><button id="l-presets" class="link">Presets</button></div>
+  <nav id="s-tabs" class="tabs">
+    <button data-tab="mode"><svg class="ico"><use href="#i-paw"/></svg>Mode</button>
+    <button data-tab="time"><svg class="ico"><use href="#i-clock"/></svg>Time</button>
+    <button data-tab="zone"><svg class="ico"><use href="#i-zone"/></svg>Zone</button>
+    <button data-tab="extras"><svg class="ico"><use href="#i-spark"/></svg>Extras</button>
+    <button data-tab="powers"><svg class="ico"><use href="#i-bolt"/></svg>Powers</button>
+  </nav>
+  <div id="s-body" class="sbody">
+    <div data-pane="mode" id="s-mode"></div>
+    <div data-pane="time" id="s-time"></div>
+    <div data-pane="zone">
+      <div id="s-zone"></div>
+      <div class="zone-row">
+        <div><small id="l-zlabel">Zone center</small><span id="l-center"></span></div>
+        <button id="l-centerme" class="btn sm">Use my spot</button>
+        <button id="l-editzone" class="btn sm" hidden>Draw border</button>
+        <button id="l-editfinal" class="btn sm" hidden>Edit final zone</button>
+      </div>
+      <div class="zone-row" id="l-cprow" hidden>
+        <div><small>Checkpoints</small><span id="l-cpinfo"></span></div>
+        <button id="l-cpedit" class="btn sm">Place checkpoints</button>
+      </div>
+    </div>
+    <div data-pane="extras" id="s-extras"></div>
+    <div data-pane="powers" id="s-powers"></div>
   </div>
-  <div class="zone-row">
-    <div><small id="l-zlabel">Zone center</small><span id="l-center"></span></div>
-    <button id="l-centerme" class="btn sm">Use my spot</button>
-    <button id="l-editzone" class="btn sm" hidden>Draw border</button>
-    <button id="l-editfinal" class="btn sm" hidden>Edit final zone</button>
-  </div>
-
-  <p id="l-err" class="err" hidden></p>
-  <button id="l-ready" class="btn big">I’m ready</button>
-  <button id="l-start" class="btn primary big">Start the hunt</button>
-  <p id="l-wait" class="mut center-t">Waiting for the host to start…</p>
-  <button id="l-leave" class="btn ghost">Leave hunt</button>
+  <div class="sfoot"><p id="s-note" class="note">Changes show up on everyone’s phone right away</p><button id="s-done" class="btn primary big">Done</button></div>
 </section>
 
 <!-- BORDER EDITOR -->
@@ -166,7 +212,7 @@
     <div id="g-role" class="role"></div>
     <div class="clocks">
       <div><small id="g-phase">Hunt ends in</small><b id="g-time">--:--</b></div>
-      <div><small>Next ping</small><b id="g-ping">--:--</b></div>
+      <div><small>Next ping</small><b id="g-ping">--:--</b><div class="prog"><i id="g-pprog"></i></div></div>
     </div>
   </header>
   <div id="g-alert" class="alert" hidden></div>
@@ -177,16 +223,15 @@
   </div>
   <footer class="tray">
     <div class="tally">
-      <span><b id="g-runners">0</b> running</span>
-      <span><b id="g-hunters">0</b> hunting</span>
-      <span id="g-zoneinfo" class="mut"></span>
-      <span id="g-squads" class="sqs" hidden></span>
-      <span id="g-cps" class="cps" hidden></span>
+      <div class="tl"><b id="g-runners">0</b><span id="g-rlab">runners<br>left</span></div>
+      <div class="tl" id="g-htile"><b id="g-hunters">0</b><span>hunters<br>prowling</span></div>
+      <div class="tl zt"><svg class="ico"><use href="#i-zone"/></svg><span id="g-zoneinfo"></span></div>
     </div>
+    <div class="tally2"><span id="g-squads" class="sqs" hidden></span><span id="g-cps" class="cps" hidden></span></div>
     <div id="g-powers" class="powers" hidden></div>
     <div class="acts">
       <button id="g-catch" class="btn big"></button>
-      <button id="g-pocket" class="btn big pocketbtn" aria-label="Pocket mode: black out the screen">Pocket</button>
+      <button id="g-pocket" class="btn big pocketbtn" aria-label="Pocket mode: black out the screen"><svg class="ico"><use href="#i-phone"/></svg></button>
     </div>
     <details id="g-pl">
       <summary>Players <span class="net-line"><i class="dot"></i><span class="net"></span></span></summary>
@@ -246,6 +291,6 @@
 <script>window.__LTouchZoom = L.Map.TouchZoom; /* keep the map's own pinch-zoom; the rotate add-on replaces it */</script>
 <script src="vendor/leaflet-rotate.js"></script>
 <script src="vendor/mqtt.min.js"></script>
-<script src="app.js?v=14"></script>
+<script src="app.js?v=15"></script>
 </body>
 </html>
