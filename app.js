@@ -11,11 +11,7 @@ const qs = new URLSearchParams(location.search);
 const BROKERS = (qs.get('broker') || 'wss://broker.emqx.io:8084/mqtt,wss://broker.hivemq.com:8884/mqtt').split(',');
 const MIN = qs.has('fast') ? 6000 : 60000;          // ?fast makes a "minute" 6 s, for testing
 // OpenStreetMap's own tiles: free, no API key. CSS turns them into a night map.
-const TILES = qs.has('notiles') ? null : {
-  dark: 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',
-  sun: 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',
-  osm: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-};
+const TILES = qs.has('notiles') ? null : 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';   // no API key needed; darkened with a CSS filter outside sunlight mode
 const sunOn = () => LS.get('prowl.sun', false);
 const ALPHA = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 
@@ -950,18 +946,10 @@ function syncCompass() {
 }
 map.on('rotate', () => { map.options.touchZoom = Math.abs(bearing()) > .5 ? 'center' : true; syncCompass(); });
 const north = () => map.setBearing ? (map.resetNorth ? map.resetNorth() : map.setBearing(0)) : null;
-let tiles = null, tileFails = 0, tileOk = false;
-const OSM_ATT = '\u00a9 <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors';
+let tiles = null;
 function setTiles() {
-  if (!TILES) return;
-  const osm = S.tileFallback, url = osm ? TILES.osm : sunOn() ? TILES.sun : TILES.dark;
-  if (tiles && tiles._url === url) return;
-  if (tiles) tiles.remove();
-  tileFails = 0; tileOk = false;
-  tiles = L.tileLayer(url, { maxZoom: 19, subdomains: 'abcd', detectRetina: false, attribution: OSM_ATT + (osm ? '' : ' \u00a9 <a href="https://carto.com/attributions">CARTO</a>') }).addTo(map);
-  tiles.on('tileload', () => { tileOk = true; });
-  tiles.on('tileerror', () => { if (!tileOk && !S.tileFallback && ++tileFails >= 6) { S.tileFallback = true; setTiles(); } });   // map style blocked or down: use plain OSM
-  document.body.classList.toggle('osmtiles', !!osm);
+  if (!TILES || tiles) return;
+  tiles = L.tileLayer(TILES, { maxZoom: 19, attribution: '\u00a9 <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' }).addTo(map);
 }
 function setSun(on) {
   LS.set('prowl.sun', on);

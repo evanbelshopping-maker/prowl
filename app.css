@@ -184,7 +184,7 @@ body.offline .dot{background:var(--bad)}
 .pk-hint{color:#444;font-size:13px;margin-top:22px!important}
 
 /* night look for the standard OpenStreetMap tiles */
-body.osmtiles:not(.sun) .leaflet-tile-pane{filter:invert(1) hue-rotate(180deg) brightness(.92) contrast(.88) saturate(.55)}
+body:not(.sun) .leaflet-tile-pane{filter:invert(1) hue-rotate(180deg) brightness(.92) contrast(.88) saturate(.55)}
 
 /* squads */
 :root{--t0:#2fc4ff;--t1:#3ddc84;--t2:#b18cff;--t3:#ff7ad9}
