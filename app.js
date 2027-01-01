@@ -11,7 +11,12 @@ const qs = new URLSearchParams(location.search);
 const BROKERS = (qs.get('broker') || 'wss://broker.emqx.io:8084/mqtt,wss://broker.hivemq.com:8884/mqtt').split(',');
 const MIN = qs.has('fast') ? 6000 : 60000;          // ?fast makes a "minute" 6 s, for testing
 // OpenStreetMap's own tiles: free, no API key. CSS turns them into a night map.
-const TILES = qs.has('notiles') ? null : 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
+const TILES = qs.has('notiles') ? null : {
+  dark: 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',
+  sun: 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',
+  osm: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+};
+const sunOn = () => LS.get('prowl.sun', false);
 const ALPHA = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 
 const MODES = {
@@ -234,14 +239,14 @@ function onEvent(m) {
   if (m.k === 'radar' && S.room && m.round === S.room.round) onRadar(m);
   if (m.k === 'quick' && addQuick(m.i, m.tm, m.round) && now() - m.at < 30000) {
     const sec = Math.max(1, Math.round((m.tm - now()) / 1000));
-    toast(`Quick ping! The next ping is in ${sec} seconds.`, 'h'); beep(880, .3); say(`Quick ping. The next ping is in ${sec} seconds.`);
+    toast(`Quick ping! The next ping is in ${sec} seconds.`, 'h'); sfx('alarm'); say(`Quick ping. The next ping is in ${sec} seconds.`);
   }
   if (m.k === 'blackout' && S.room && m.round === S.room.round) onBlackout(m);
 }
 function onBlackout(m) {
   if (now() - m.at > BLACKOUT) return;
   const hit = !S.caught[S.me] && (isAsn() ? targetOf(m.by) === S.me : roleOf(S.me) === 'r');
-  if (hit) { S.blackUntil = Math.max(S.blackUntil, m.at + BLACKOUT); toast('Blackout! Your map is jammed for 60 seconds.', 'h'); beep(220, .5); say('Blackout! Your map is jammed for one minute.'); }
+  if (hit) { S.blackUntil = Math.max(S.blackUntil, m.at + BLACKOUT); toast('Blackout! Your map is jammed for 60 seconds.', 'h'); sfx('blackout'); say('Blackout! Your map is jammed for one minute.'); }
   else if (m.by === S.me) toast(isAsn() ? 'Blackout sent. Your target\u2019s map is jammed.' : 'Blackout sent. Runners can\u2019t see their maps for 60 seconds.');
   else if (roleOf(S.me) === 'h' && !isAsn()) toast(`${nameOf(m.by)} used Blackout. Runners are flying blind for 60 seconds.`);
 }
@@ -393,7 +398,7 @@ function addCp(i, by, at, round) {
   if (now() - at < 90000) {
     const total = r.settings.cps.length, got = Object.keys(S.cpd).length;
     toast(`${by === S.me ? 'You' : nameOf(by)} captured checkpoint ${i + 1} (${got} of ${total})`, by === S.me ? '' : 'h');
-    beep(by === S.me ? 990 : 520, .25);
+    sfx(by === S.me ? 'cp' : 'cpOther');
     say(`${by === S.me ? 'You' : nameOf(by)} captured checkpoint ${i + 1}. ${total - got ? (total - got) + ' to go.' : 'That was the last one!'}`);
   }
   if (isHost()) queueStatePub();
@@ -404,14 +409,14 @@ function onRadar(m) {
     if (m.by === S.me) { if (recent) toast('Radar sent. Your target\u2019s location is coming in.'); return; }
     if (targetOf(m.by) !== S.me || S.caught[S.me] || !S.loc || !recent) return;
     pubMe({ pl: [S.loc.lat, S.loc.lng], plr: S.room.round, pt: now(), pr: S.room.round, pgk: null });
-    toast('Radar! Your hunter just pinged you.', 'h'); beep(880, .35); say('Radar! Your hunter just pinged your location.');
+    toast('Radar! Your hunter just pinged you.', 'h'); sfx('radar'); say('Radar! Your hunter just pinged your location.');
     return;
   }
   if (my === 'r' && !S.caught[S.me] && S.loc && recent) {
     let pl = [S.loc.lat, S.loc.lng];
     if (mode().fog) pl = fuzz(pl, mode().fog * .85);
     pubMe({ pl, plr: S.room.round, pt: now(), pr: S.room.round, pgk: null });
-    toast('Radar! The hunters just pinged you.', 'h'); beep(880, .35); say('Radar! The hunters just pinged your location.');
+    toast('Radar! The hunters just pinged you.', 'h'); sfx('radar'); say('Radar! The hunters just pinged your location.');
   } else if (recent && my === 'h') {
     toast(m.by === S.me ? 'Radar sent. Fresh runner pings incoming.' : `${nameOf(m.by)} used Radar. Fresh runner pings incoming.`);
     if (m.by !== S.me) say(`${nameOf(m.by)} used Radar.`);
@@ -429,7 +434,7 @@ function addCatch(target, by, at, round) {
     if (recent) {
       pocket(false);
       const who = by && S.players[by] ? S.players[by].name : 'a hunter';
-      beep(330, .5); say(`You got caught by ${who}.`);
+      sfx('caught'); say(`You got caught by ${who}.`);
       modal({
         title: 'You got caught',
         body: `<p>${esc(who)} got you.${mode().convert ? ' You\u2019re a hunter now. Go find the others.' : ' You\u2019re out, but you can watch the rest of the hunt.'}</p>`,
@@ -439,10 +444,10 @@ function addCatch(target, by, at, round) {
   } else if (recent && isAsn()) {
     const left = S.room.ring.filter(id => !S.caught[id]).length;
     toast(by === S.me ? `You got ${nameOf(target)}! Your new target: ${nameOf(targetOf(S.me)) }` : `${nameOf(target)} is out. ${left} left.`, 'h');
-    beep(520, .2); say(by === S.me ? `You got ${nameOf(target)}. Your new target is ${nameOf(targetOf(S.me))}.` : `${nameOf(target)} is out. ${left} left.`);
+    sfx(by === S.me ? 'catch' : 'out'); if (by === S.me) confetti(); say(by === S.me ? `You got ${nameOf(target)}. Your new target is ${nameOf(targetOf(S.me))}.` : `${nameOf(target)} is out. ${left} left.`);
   } else if (recent) {
     toast(`${nameOf(target)} was caught${by && by !== target ? ' by ' + nameOf(by) : ''}`, 'h');
-    beep(520, .2); say(`${nameOf(target)} was caught${by && by !== target ? ' by ' + nameOf(by) : ''}.`);
+    sfx(by === S.me ? 'catch' : 'out'); if (by === S.me) confetti(); say(`${nameOf(target)} was caught${by && by !== target ? ' by ' + nameOf(by) : ''}.`);
   }
   if (isHost()) queueStatePub();
 }
@@ -659,7 +664,7 @@ function outcome() {
 const pwSet = () => ({ ...DEFAULTS.pw, ...(S.room?.settings?.pw || {}) });
 function pwUsed(k) { const m = S.players[S.me] || {}; return m.pu && m.pu.round === S.room.round ? m.pu[k] || 0 : 0; }
 const pwLeft = k => pwSet().uses - pwUsed(k);
-function pwSpend(k, extra) { const m = S.players[S.me] || {}, rd = S.room.round; const pu = m.pu && m.pu.round === rd ? { ...m.pu } : { round: rd }; pu[k] = (pu[k] || 0) + 1; pubMe({ ...extra, pu }); }
+function pwSpend(k, extra) { const m = S.players[S.me] || {}, rd = S.room.round; const pu = m.pu && m.pu.round === rd ? { ...m.pu } : { round: rd }; pu[k] = (pu[k] || 0) + 1; pubMe({ ...extra, pu }); sfx('power'); }
 function usePower(k) {
   const n = now(), t = T(), rd = S.room.round, me = S.players[S.me] || {};
   if (pwLeft(k) <= 0) return toast('No uses left');
@@ -677,7 +682,7 @@ function usePower(k) {
   } else if (k === 'radar') {
     if (n < t.hunt) return toast('Radar unlocks when the head start ends');
     const ev = { k: 'radar', eid: rid(10), by: S.me, at: n, round: rd };
-    pwSpend('radar'); pub('e', ev, false); onEvent(ev); beep(660, .3);
+    pwSpend('radar'); pub('e', ev, false); onEvent(ev);
   } else if (k === 'sniff') {
     if (n < t.hunt) return toast('Sniff unlocks when the head start ends');
     pwSpend('sniff'); S.sniffUntil = n + 20000; say('Sniffing for runners.');
@@ -688,11 +693,11 @@ function usePower(k) {
     pwSpend(k, { [f[0]]: kNext, [f[1]]: rd });
     toast(k === 'smoke' ? 'Smoke screen on. Your next ping will be a fuzzy circle.' : 'Double ping on. Your next ping shows a fake pin too.'); say(POWERS[k].name + ' on.');
   } else if (k === 'scout') {
-    pwSpend('scout'); S.scoutUntil = n + SCOUT; beep(660, .2); say(isAsn() ? 'Scouting your hunter.' : 'Scouting the hunters.');
+    pwSpend('scout'); S.scoutUntil = n + SCOUT; say(isAsn() ? 'Scouting your hunter.' : 'Scouting the hunters.');
   } else if (k === 'blackout') {
     if (n < t.hunt) return toast('Blackout unlocks when the head start ends');
     const ev = { k: 'blackout', eid: rid(10), by: S.me, at: n, round: rd };
-    pwSpend('blackout'); pub('e', ev, false); onEvent(ev); beep(330, .3);
+    pwSpend('blackout'); pub('e', ev, false); onEvent(ev);
   } else if (k === 'quick') {
     if (n < t.hunt) return toast('Quick ping unlocks when the head start ends');
     const i = pingIdx(n) + 1, next = t.pings[i];
@@ -800,9 +805,69 @@ function smoothFix(c) {
 /* ---------- sound, toast, modal, wake lock ---------- */
 let actx = null;
 addEventListener('pointerdown', () => { if (!actx) { try { actx = new (window.AudioContext || window.webkitAudioContext)(); } catch {} } else if (actx.state === 'suspended') actx.resume(); }, { capture: true });
+/* sound effects: small synthesized sounds, no audio files. The Sounds switch mutes them (vibration stays on) */
+const soundOn = () => LS.get('prowl.sound', true);
+function tone(f, t0, dur, { type = 'triangle', vol = .12, f2 = null, attack = .008 } = {}) {
+  const o = actx.createOscillator(), g = actx.createGain(), t = actx.currentTime + t0;
+  o.type = type; o.frequency.setValueAtTime(f, t); if (f2) o.frequency.exponentialRampToValueAtTime(f2, t + dur);
+  g.gain.setValueAtTime(.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + attack); g.gain.exponentialRampToValueAtTime(.0001, t + dur);
+  o.connect(g).connect(actx.destination); o.start(t); o.stop(t + dur + .05);
+}
+function hiss(t0, dur, fa, fb, vol) {
+  const len = Math.ceil(actx.sampleRate * dur), buf = actx.createBuffer(1, len, actx.sampleRate), d = buf.getChannelData(0);
+  for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+  const src = actx.createBufferSource(), bp = actx.createBiquadFilter(), g = actx.createGain(), t = actx.currentTime + t0;
+  src.buffer = buf; bp.type = 'bandpass'; bp.Q.value = 1.2; bp.frequency.setValueAtTime(fa, t); bp.frequency.exponentialRampToValueAtTime(fb, t + dur);
+  g.gain.setValueAtTime(.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + dur * .3); g.gain.exponentialRampToValueAtTime(.0001, t + dur);
+  src.connect(bp).connect(g).connect(actx.destination); src.start(t); src.stop(t + dur);
+}
+const SFX = {
+  ping: () => { tone(1318, 0, .5, { type: 'sine', vol: .16 }); tone(1975, .09, .6, { type: 'sine', vol: .08 }); },
+  radar: () => { tone(500, 0, .7, { type: 'sine', vol: .14, f2: 1500 }); tone(1500, .6, .45, { type: 'sine', vol: .1 }); },
+  tick: () => tone(880, 0, .1, { vol: .12 }),
+  count: () => tone(660, 0, .18, { vol: .16 }),
+  go: () => { tone(784, 0, .45, { vol: .13 }); tone(1175, 0, .5, { vol: .1 }); tone(1568, .05, .6, { type: 'sine', vol: .08 }); },
+  catch: () => [523, 659, 784, 1046].forEach((f, i) => tone(f, i * .08, .32, { vol: .12 })),
+  out: () => { tone(660, 0, .18, { vol: .1 }); tone(523, .12, .32, { vol: .1 }); },
+  caught: () => { tone(440, 0, .7, { type: 'sawtooth', vol: .05, f2: 150 }); tone(220, .05, .75, { vol: .12, f2: 90 }); },
+  power: () => { hiss(0, .4, 400, 3200, .14); tone(880, .05, .28, { type: 'sine', vol: .06, f2: 1760 }); },
+  cp: () => { tone(784, 0, .22, { vol: .13 }); tone(1175, .1, .45, { vol: .13 }); },
+  cpOther: () => { tone(523, 0, .2, { vol: .1 }); tone(659, .1, .32, { vol: .1 }); },
+  alarm: () => [0, .18, .36].forEach(t => tone(988, t, .13, { type: 'square', vol: .05 })),
+  warn: () => { tone(220, 0, .18, { type: 'square', vol: .05 }); tone(220, .25, .18, { type: 'square', vol: .05 }); },
+  blackout: () => { tone(300, 0, .9, { type: 'sawtooth', vol: .05, f2: 60 }); hiss(0, .7, 2500, 200, .1); },
+  ghost: () => tone(700, 0, .6, { type: 'sine', vol: .1, f2: 350 }),
+  win: () => [523, 659, 784, 1046, 1318].forEach((f, i) => tone(f, i * .1, .5, { vol: .11 })),
+  lose: () => [392, 330, 262].forEach((f, i) => tone(f, i * .17, .5, { vol: .11 })),
+};
+const VIB = { ping: 200, radar: [100, 60, 100], caught: [300, 100, 300], catch: [60, 40, 60, 40, 120], alarm: [120, 80, 120, 80, 120], warn: [150, 100, 150], go: 300, count: 60, tick: 40, power: 60, cp: 120, cpOther: 60, out: 100, blackout: 400, ghost: 80, win: [80, 60, 80, 60, 200], lose: 300 };
+function sfx(name) {
+  try { navigator.vibrate?.(VIB[name] || 100); } catch {}
+  if (!actx || !soundOn()) return;
+  try { if (actx.state === 'suspended') actx.resume(); SFX[name]?.(); } catch {}
+}
+function setSound(on) { LS.set('prowl.sound', on); toast(on ? 'Sounds on' : 'Sounds off'); if (on) sfx('tick'); render(); }
+/* celebrations and map ripples */
+const calmMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+function confetti() {
+  if (calmMotion()) return;
+  const box = document.createElement('div'), cols = ['#ffd400', '#ff4f2b', '#2fc4ff', '#3ddc84', '#ffffff'];
+  box.className = 'confetti';
+  for (let i = 0; i < 70; i++) {
+    const p = document.createElement('i');
+    p.style.cssText = `left:${Math.random() * 100}%;background:${cols[i % 5]};--dx:${Math.round((Math.random() - .5) * 180)}px;--rot:${Math.round(Math.random() * 900 - 450)}deg;animation-delay:${(Math.random() * .3).toFixed(2)}s;animation-duration:${(1.7 + Math.random() * 1.3).toFixed(2)}s;width:${6 + Math.round(Math.random() * 6)}px;height:${8 + Math.round(Math.random() * 8)}px`;
+    box.append(p);
+  }
+  document.body.append(box); setTimeout(() => box.remove(), 3600);
+}
+function ripple(pos, role) {
+  if (calmMotion()) return;
+  const m = L.marker(pos, { icon: L.divIcon({ className: 'ripw', html: `<i class="ripple ${role}"></i><i class="ripple ${role} r2"></i>`, iconSize: [34, 34], iconAnchor: [17, 17] }), interactive: false, keyboard: false, zIndexOffset: -200 }).addTo(map);
+  setTimeout(() => m.remove(), 2000);
+}
 function beep(freq = 660, dur = .18) {
   try { navigator.vibrate?.(dur * 1000); } catch {}
-  if (!actx) return;
+  if (!actx || !soundOn()) return;
   const o = actx.createOscillator(), g = actx.createGain(), t = actx.currentTime;
   o.type = 'square'; o.frequency.value = freq; g.gain.setValueAtTime(.08, t); g.gain.exponentialRampToValueAtTime(.0001, t + dur);
   o.connect(g).connect(actx.destination); o.start(t); o.stop(t + dur);
@@ -885,7 +950,28 @@ function syncCompass() {
 }
 map.on('rotate', () => { map.options.touchZoom = Math.abs(bearing()) > .5 ? 'center' : true; syncCompass(); });
 const north = () => map.setBearing ? (map.resetNorth ? map.resetNorth() : map.setBearing(0)) : null;
-if (TILES) L.tileLayer(TILES, { maxZoom: 19, attribution: '\u00a9 <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' }).addTo(map);
+let tiles = null, tileFails = 0, tileOk = false;
+const OSM_ATT = '\u00a9 <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors';
+function setTiles() {
+  if (!TILES) return;
+  const osm = S.tileFallback, url = osm ? TILES.osm : sunOn() ? TILES.sun : TILES.dark;
+  if (tiles && tiles._url === url) return;
+  if (tiles) tiles.remove();
+  tileFails = 0; tileOk = false;
+  tiles = L.tileLayer(url, { maxZoom: 19, subdomains: 'abcd', detectRetina: false, attribution: OSM_ATT + (osm ? '' : ' \u00a9 <a href="https://carto.com/attributions">CARTO</a>') }).addTo(map);
+  tiles.on('tileload', () => { tileOk = true; });
+  tiles.on('tileerror', () => { if (!tileOk && !S.tileFallback && ++tileFails >= 6) { S.tileFallback = true; setTiles(); } });   // map style blocked or down: use plain OSM
+  document.body.classList.toggle('osmtiles', !!osm);
+}
+function setSun(on) {
+  LS.set('prowl.sun', on);
+  document.body.classList.toggle('sun', on);
+  document.querySelector('meta[name=theme-color]').content = on ? '#f4f2ec' : '#0f1113';
+  setTiles(); toast(on ? 'Sunlight mode on' : 'Sunlight mode off'); render();
+}
+document.body.classList.toggle('sun', sunOn());
+if (sunOn()) document.querySelector('meta[name=theme-color]').content = '#f4f2ec';
+setTiles();
 const zoneMask = L.polygon([], { stroke: false, fillColor: '#000', fillOpacity: .42, interactive: false }).addTo(map);
 const zoneNow = L.circle([0, 0], { radius: 1, color: '#ffd400', weight: 3, fill: false, interactive: false });
 const zoneNext = L.circle([0, 0], { radius: 1, color: '#ffd400', weight: 2, dashArray: '6 8', opacity: .7, fill: false, interactive: false });
@@ -982,6 +1068,7 @@ function drawPlayers() {
       let m = S.mk[key];
       if (!m) { m = S.mk[key] = L.marker(pos, { icon: L.divIcon({ className: 'pinw', html, iconSize: [34, 34], iconAnchor: [17, 17] }), zIndexOffset: v.kind === 'me' ? 1000 : 0, keyboard: false }).addTo(map); m._h = html; }
       else { m.setLatLng(pos); if (m._h !== html) { m.setIcon(L.divIcon({ className: 'pinw', html, iconSize: [34, 34], iconAnchor: [17, 17] })); m._h = html; } }
+      if (v.kind === 'ping' && m._rip !== p.pt) { if (v.age < 4000 && S.view === 'game') ripple(pos, role); m._rip = p.pt; }
       if (v.fog) { (fogs[key] ||= L.circle(pos, { radius: v.fog, color: '#2fc4ff', weight: 2, dashArray: '4 6', fillOpacity: .12, interactive: false }).addTo(map)).setLatLng(pos).setRadius(v.fog); }
       else if (fogs[key]) { fogs[key].remove(); delete fogs[key]; }
     }
@@ -1188,6 +1275,8 @@ function drawLobby() {
   $('#l-ready').textContent = meReady ? 'Ready \u2713  (tap to undo)' : 'I\u2019m ready';
   $('#l-ready').className = 'btn big ' + (meReady ? 'readyon' : 'primary'); $('#l-ready').hidden = host;
   $('#l-voice').textContent = 'Voice: ' + (voiceOn() ? 'on' : 'off');
+  $('#l-sound').textContent = 'Sounds: ' + (soundOn() ? 'on' : 'off');
+  $('#l-sun').textContent = 'Sunlight: ' + (sunOn() ? 'on' : 'off');
   $('#l-locwarn').hidden = !S.locErr; $('#l-locwarn').textContent = S.locErr || '';
   const hostRec = S.players[r.host];
   $('#l-takeover').hidden = host || (hostRec && now() - hostRec.t < 75000 && !hostRec.left);
@@ -1305,13 +1394,16 @@ function drawGame() {
     const c = Math.min(3, Math.ceil(cd / 1000)), key = r.round + ':' + (cd > 0 ? c : 'go');
     if (S.cdSaid !== key && (cd > 0 ? cd <= 3000 : cd > -800)) {   // say each number once
       S.cdSaid = key;
-      if (cd > 0) { say(String(c)); beep(660, .12); } else { say(my === 'h' ? 'Go. Hunters, stay put.' : my === 'r' ? 'Go! Run!' : 'Go!'); beep(880, .3); }
+      if (cd > 0) { say(String(c)); sfx('count'); } else { say(my === 'h' ? 'Go. Hunters, stay put.' : my === 'r' ? 'Go! Run!' : 'Go!'); sfx('go'); }
     }
     setTimeout(render, 150);   // redraw quickly while the countdown is up
-    $('#count-n').textContent = cd > 0 ? c : 'Go!';
+    const cn = $('#count-n'), ct = String(cd > 0 ? c : 'Go!');
+    if (cn.textContent !== ct) { cn.textContent = ct; cn.classList.remove('pop'); void cn.offsetWidth; cn.classList.add('pop'); }
     $('#count-s').textContent = isAsn() ? (my === 'r' ? `Your target is ${nameOf(targetOf(S.me))}. Someone is hunting you too.` : '') : my === 'h' ? 'You\u2019re a hunter. Stay put during the head start.' : my === 'r' ? 'You\u2019re a runner. Get ready to run.' : '';
   }
   $('#g-voice').textContent = 'Voice: ' + (voiceOn() ? 'on' : 'off');
+  $('#g-sound').textContent = 'Sounds: ' + (soundOn() ? 'on' : 'off');
+  $('#g-sun').textContent = 'Sunlight: ' + (sunOn() ? 'on' : 'off');
   const blind = S.blackUntil > n && my !== 'x';
   $('#black').hidden = !blind;
   if (blind) $('#black-t').textContent = fmt(S.blackUntil - n);
@@ -1375,7 +1467,7 @@ function drawGame() {
   }
   if (!alert && S.loc && my !== 'x' && outside([S.loc.lat, S.loc.lng])) {
     alert = isAsn() ? 'You\u2019re outside the zone. Your hunter can see you live. Get back in!' : my === 'r' ? 'You\u2019re outside the zone. Hunters can see you live. Get back in!' : 'You\u2019re outside the zone. Head back in.';
-    if (n - S.outBeep > 12000) { S.outBeep = n; beep(220, .35); if (n - (S.outSaid || 0) > 25000) { S.outSaid = n; say('You are outside the zone.'); } }
+    if (n - S.outBeep > 12000) { S.outBeep = n; sfx('warn'); if (n - (S.outSaid || 0) > 25000) { S.outSaid = n; say('You are outside the zone.'); } }
   } else if (!alert && pre) {
     alert = isAsn() ? (my === 'r' ? `Head start: spread out. Your target is ${nameOf(targetOf(S.me))}, and someone has you as theirs.` : null) : my === 'h' ? 'Stay where you are and let the runners get away.' : my === 'r' ? 'Run! Get away from the hunters and find a hiding spot.' : null; cls = 'info';
   }
@@ -1414,6 +1506,11 @@ function squadStandings() {
 }
 function drawOver() {
   const r = S.room, o = outcome(), t = T();
+  if (S.overSfx !== r.round && o.winner && o.winner !== 'none' && now() - (o.at || 0) < 20000) {   // a win or lose sound, once
+    S.overSfx = r.round;
+    const won = isAsn() ? asnWinners().includes(S.me) : (roleOf(S.me) === 'x' ? 'r' : roleOf(S.me)) === o.winner;
+    sfx(won ? 'win' : 'lose'); if (won) confetti();
+  }
   const runners = initialRunners(), safe = runners.filter(id => !S.caught[id]);
   $('#o-title').textContent = o.winner === 'h' ? 'The hunters win' : o.winner === 'r' ? 'The runners win' : 'Hunt ended';
   $('#o-sub').textContent = o.winner === 'h' ? `Every runner was caught, ${fmt(o.at - t.hunt)} into the hunt.`
@@ -1483,10 +1580,10 @@ function tick() {
       const k = pingIdx(n), key = r.round + ':' + k;
       if (S.lastPing !== key) { const first = S.lastPing == null; S.lastPing = key; doPing(k, first); }
       const next = nextPingAt(n), wkey = r.round + ':' + (k + 1);
-      if (next && (!t.fs || next < t.fs) && next - n <= 30000 && next - n > 25000 && S.warned !== wkey && roleOf(S.me) === 'r') { S.warned = wkey; toast('Ping in 30 seconds'); beep(880, .1); say('Ping in 30 seconds'); }
+      if (next && (!t.fs || next < t.fs) && next - n <= 30000 && next - n > 25000 && S.warned !== wkey && roleOf(S.me) === 'r') { S.warned = wkey; toast('Ping in 30 seconds'); sfx('tick'); say('Ping in 30 seconds'); }
       if (t.fs && n >= t.fs && S.frenzyAnn !== r.round) {
         S.frenzyAnn = r.round;
-        if (n - t.fs < 15000) { toast('Final frenzy! Pings every 30 seconds.', 'h'); beep(990, .5); say('Final frenzy! Pings every 30 seconds, and the zone is at its smallest.'); }
+        if (n - t.fs < 15000) { toast('Final frenzy! Pings every 30 seconds.', 'h'); sfx('alarm'); say('Final frenzy! Pings every 30 seconds, and the zone is at its smallest.'); }
       }
     }
     if (mode().cps && n >= t.hunt && !o && roleOf(S.me) === 'r' && S.loc) {   // hold a checkpoint to capture it
@@ -1512,7 +1609,7 @@ function doPing(k, first) {
   const me = S.players[S.me] || {}, rd = S.room.round;
   if (role === 'r' && me.gr === rd && me.gk === k) {   // Ghost: skip this ping, hunters keep the old one
     pubMe({ pk: k, pr: rd, pgk: k, ...(me.plr === rd ? {} : { pl: null }) });   // no earlier ping this round: show nothing
-    if (!first) { toast('Ghost! You vanished from this ping.'); beep(440, .2); say('Ghost. You vanished from this ping.'); }
+    if (!first) { toast('Ghost! You vanished from this ping.'); sfx('ghost'); say('Ghost. You vanished from this ping.'); }
     return;
   }
   if (S.loc && role !== 'x') {
@@ -1529,12 +1626,12 @@ function doPing(k, first) {
     pubMe({ pk: k, pr: rd, pl, plr: rd, pt: now(), pgk: null, pfk: smoke ? k : null, p2: dbl ? p2.map(x => +x.toFixed(6)) : null, p2k: dbl ? k : null });
   }
   if (first && now() - (T().pings[k] ?? 0) > 15000) return;   // reopened the app mid-interval: no fanfare
-  if (k === 0 && isAsn() && role === 'r') { toast('The hunt is on! First ping: your target is on your map.', 'h'); beep(440, .4); say('The hunt is on. Your target is on your map.'); return; }
-  if (k === 0) { toast(role === 'h' ? 'Go! The hunt is on.' : 'The hunters are out. First ping!', 'h'); beep(440, .4); say(role === 'h' ? 'The hunt is on. Go get them.' : 'The hunters are out. First ping.'); return; }
+  if (k === 0 && isAsn() && role === 'r') { toast('The hunt is on! First ping: your target is on your map.', 'h'); sfx('go'); say('The hunt is on. Your target is on your map.'); return; }
+  if (k === 0) { toast(role === 'h' ? 'Go! The hunt is on.' : 'The hunters are out. First ping!', 'h'); sfx('go'); say(role === 'h' ? 'The hunt is on. Go get them.' : 'The hunters are out. First ping.'); return; }
   const frenzy = T().fs && T().pings[k] >= T().fs;
-  if (isAsn() && role === 'r') { toast('Ping! Your target\u2019s location updated, and your hunter saw you.'); beep(880, .25); if (!frenzy || k % 2 === 0) say('Ping.'); return; }
+  if (isAsn() && role === 'r') { toast('Ping! Your target\u2019s location updated, and your hunter saw you.'); sfx('ping'); if (!frenzy || k % 2 === 0) say('Ping.'); return; }
   toast(role === 'r' ? 'Ping! The hunters just saw where you are.' : role === 'h' ? (M.twoWay ? 'Ping! Runners updated, and they can see you.' : 'Ping! Runner locations updated.') : 'Ping!');
-  beep(role === 'r' ? 880 : 660, .25);
+  sfx('ping');
   if (!frenzy || k % 2 === 0) say(role === 'r' ? 'Ping. The hunters can see you.' : role === 'h' ? 'Ping. Runner locations updated.' : 'Ping.');
 }
 
@@ -1771,6 +1868,8 @@ $('#l-start').addEventListener('click', startHunt);
 $('#l-ready').addEventListener('click', () => { const on = S.players[S.me]?.ready === S.room.round; pubMe({ ready: on ? null : S.room.round }); render(); });
 $('#l-voice').addEventListener('click', () => setVoice(!voiceOn()));
 $('#g-voice').addEventListener('click', () => setVoice(!voiceOn()));
+for (const id of ['#l-sound', '#g-sound']) $(id).addEventListener('click', () => setSound(!soundOn()));
+for (const id of ['#l-sun', '#g-sun']) $(id).addEventListener('click', () => setSun(!sunOn()));
 $('#l-shuffle').addEventListener('click', () => {
   const ps = lobbyPlayers(); if (ps.length < 2) return toast('Invite at least one more player first');
   const pick = ps[Math.floor(Math.random() * ps.length)].id;
@@ -1868,6 +1967,8 @@ if ('serviceWorker' in navigator && location.protocol === 'https:') {
   navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => r.update()).catch(() => {});
 }
 
+// launch screen: fade out once the app is running
+requestAnimationFrame(() => { const sp = $('#splash'); if (sp) { sp.classList.add('gone'); setTimeout(() => sp.remove(), 600); } });
 // test hook
 window.__prowl = S; window.__map = map; window.__T = T; window.__radius = radiusAt; window.__zone = n => zonePolyAt(n); window.__smooth = smoothFix; window.__calm = calmPhase; window.__outbox = outboxPending; window.__pubState = pubState;
 }
