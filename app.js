@@ -68,20 +68,30 @@ const LS = {
 const rid = n => [...crypto.getRandomValues(new Uint8Array(n))].map(b => 'abcdefghijkmnpqrstuvwxyz23456789'[b % 32]).join('');
 const newCode = () => { const s = [...crypto.getRandomValues(new Uint8Array(8))].map(b => ALPHA[b % ALPHA.length]).join(''); return s.slice(0, 4) + '-' + s.slice(4); };
 const normCode = s => { const c = String(s || '').toUpperCase().replace(/O/g, '0').split('').filter(ch => ALPHA.includes(ch)).join(''); return c.length === 8 ? c.slice(0, 4) + '-' + c.slice(4) : null; };
+const EMOJI = ['🦊','🐺','🐻','🐼','🐯','🦁','🐸','🐵','🐙','🦉','🦅','🐍','🦈','🐢','🐇','🦝','🐗','🦄','🐲','👻','🤖','👽','💀','🤠','🥷','🎯','🔥','⚡','🌵','🍕'];
+/* a player's avatar: their emoji if they picked one, otherwise their initials */
+const avt = (id, name) => { const p = S.players[id]; return p?.em ? `<span class="em">${esc(p.em)}</span>` : esc(initials(name ?? p?.name ?? 'Player')); };
 const initials = n => (String(n || '?').trim().split(/\s+/).map(w => w[0]).join('').slice(0, 2) || '?').toUpperCase();
 const fmt = ms => { ms = Math.max(0, ms); const s = Math.ceil(ms / 1000), h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60; return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(x).padStart(2, '0'); };
 const ago = ms => ms < 60000 ? Math.max(0, Math.round(ms / 1000)) + 's ago' : Math.round(ms / 60000) + 'm ago';
 const dist = (a, b) => { const R = 6371000, t = Math.PI / 180, la1 = a[0] * t, la2 = b[0] * t, dl = (b[0] - a[0]) * t, dn = (b[1] - a[1]) * t; const h = Math.sin(dl / 2) ** 2 + Math.cos(la1) * Math.cos(la2) * Math.sin(dn / 2) ** 2; return 2 * R * Math.asin(Math.sqrt(h)); };
 const fuzz = (p, r) => { const d = r * Math.sqrt(Math.random()), th = Math.random() * 2 * Math.PI; return [p[0] + d * Math.cos(th) / 111320, p[1] + d * Math.sin(th) / (111320 * Math.cos(p[0] * Math.PI / 180))]; };
 const fuzzRing = (p, r0, r1) => { const d = r0 + Math.random() * (r1 - r0), th = Math.random() * 2 * Math.PI; return [p[0] + d * Math.cos(th) / 111320, p[1] + d * Math.sin(th) / (111320 * Math.cos(p[0] * Math.PI / 180))]; };
-const mLabel = m => m >= 1000 ? (m / 1000).toFixed(m % 1000 ? 1 : 0) + ' km' : Math.round(m) + ' m';
+const unitsFt = () => LS.get('prowl.units', 'm') === 'ft';
+const mLabel = m => {
+  if (!unitsFt()) return m >= 1000 ? (m / 1000).toFixed(m % 1000 ? 1 : 0) + ' km' : Math.round(m) + ' m';
+  const ft = m * 3.28084, mi = m / 1609.344;
+  if (ft < 1000) { const st = ft < 100 ? 5 : 10; return Math.round(ft / st) * st + ' ft'; }
+  return mi.toFixed(mi >= 10 ? 0 : 1) + ' mi';
+};
+const U = txt => String(txt).replace(/(\d+) m\b/g, (_, x) => mLabel(+x));   // distances written into descriptions
 const b64 = u => { let s = ''; for (let i = 0; i < u.length; i++) s += String.fromCharCode(u[i]); return btoa(s); };
 const unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
 const enc = new TextEncoder(), dec = new TextDecoder();
 
 /* ---------- state ---------- */
 const S = {
-  code: null, key: null, base: null, me: null, name: LS.get('prowl.name', ''),
+  code: null, key: null, base: null, me: null, name: LS.get('prowl.name', ''), emoji: LS.get('prowl.emoji', ''),
   room: null, players: {}, caught: {}, seen: new Set(),
   loc: null, locErr: null, watch: null, lastPub: 0, lastPing: null, warned: null,
   clients: [], view: null, wake: null, mk: {}, mapFit: null, waitTimer: null, outBeep: 0,
@@ -190,6 +200,12 @@ async function recv(base, topic, buf) {
 /* ---------- message handling ---------- */
 function onState(m) {
   if (S.room && m.t <= S.room.t) return;
+  if (m.kicked?.[S.me] || (m.locked && m.host !== S.me && !(m.allow || []).includes(S.me))) {
+    const out = !!m.kicked?.[S.me], why = out ? 'The host removed you from this hunt.' : 'This hunt is locked, so new players can\u2019t join. Ask the host to unlock it.';
+    setTimeout(() => { leave(); modal({ title: out ? 'Removed from the hunt' : 'Hunt locked', body: `<p>${why}</p>`, actions: [{ label: 'OK', cls: 'btn primary' }] }); }, 0);
+    S.room = m; return;
+  }
+  if (S.room && S.room.host !== S.me && m.host === S.me) setTimeout(() => toast('You\u2019re the host now'), 0);
   const fresh = !S.room || S.room.round !== m.round;
   S.room = m;
   clearTimeout(S.waitTimer);
@@ -221,11 +237,11 @@ function mergeFromPlayer(p) {
   if (p.caught) addCatch(p.id, p.caught.by, p.caught.at, p.caught.round);
   for (const c of p.claims || []) addCatch(c.target, p.id, c.at, c.round);
   for (const c of p.cps || []) addCp(c.i, p.id, c.at, c.round);
-  for (const q of p.qp || []) addQuick(q.i, q.tm, q.round);
+  for (const q of p.qp || []) addQuick(q.i, q.tm, q.round, q.at);
 }
-function addQuick(i, tm, round) {
+function addQuick(i, tm, round, at) {
   if (!S.room || round !== S.room.round || S.quick[i]) return false;
-  S.quick[i] = tm; S.qkey = JSON.stringify(S.quick); return true;
+  S.quick[i] = { tm, at: at || tm }; S.qkey = JSON.stringify(S.quick); return true;
 }
 function onEvent(m) {
   if (!m || !m.eid || S.seen.has(m.eid)) return;
@@ -233,7 +249,7 @@ function onEvent(m) {
   if (m.k === 'catch') addCatch(m.target, m.by, m.at, m.round);
   if (m.k === 'cp') addCp(m.i, m.by, m.at, m.round);
   if (m.k === 'radar' && S.room && m.round === S.room.round) onRadar(m);
-  if (m.k === 'quick' && addQuick(m.i, m.tm, m.round) && now() - m.at < 30000) {
+  if (m.k === 'quick' && addQuick(m.i, m.tm, m.round, m.at) && now() - m.at < 30000) {
     const sec = Math.max(1, Math.round((m.tm - now()) / 1000));
     toast(`Quick ping! The next ping is in ${sec} seconds.`, 'h'); sfx('alarm'); say(`Quick ping. The next ping is in ${sec} seconds.`);
   }
@@ -322,7 +338,7 @@ function recordStats() {
       name: S.players[id]?.name || 'Player', role, won: won ? 1 : 0,
       catches: Object.entries(S.caught).filter(([tid, x]) => x.by === id && tid !== id).length,
       caught: c ? 1 : 0,
-      surv: role === 'r' ? Math.max(0, (c ? c.at : o.at) - t.hunt) : 0,
+      surv: role === 'r' ? Math.max(0, gt(c ? c.at : o.at) - t.hunt) : 0,
       dist: tr ? Math.round(trackDist(tr)) : 0,
       cps: Object.values(S.cpd).filter(x => x.by === id).length,
     };
@@ -454,7 +470,7 @@ function queueStatePub() { clearTimeout(stateQ); stateQ = setTimeout(() => pubSt
 function pubMe(patch) {
   if (!S.me) return;
   const prev = S.players[S.me] || {};
-  const r = { ...prev, ...patch, id: S.me, name: S.name, loc: S.loc || prev.loc || null, t: Math.max(now(), (prev.t || 0) + 1) };   // always newer, so two updates in the same millisecond can't cancel out
+  const r = { ...prev, ...patch, id: S.me, name: S.name, em: S.emoji || null, loc: S.loc || prev.loc || null, t: Math.max(now(), (prev.t || 0) + 1) };   // always newer, so two updates in the same millisecond can't cancel out
   S.players[S.me] = r;
   if (S.selfWait) return;   // reopening: don't overwrite our saved record before we've read it back
   S.lastPub = now();
@@ -477,7 +493,7 @@ const nameOf = id => S.players[id]?.name || 'Someone';
 let schedMemo = { key: '', v: null };
 function T() {
   const r = S.room, s = r.settings, start = r.startAt || now();
-  const key = start + '|' + s.head + '|' + s.ping + '|' + s.dur + '|' + (s.frenzy ? 1 : 0) + '|' + S.qkey;
+  const key = start + '|' + (r.pz || []).length + '|' + s.head + '|' + s.ping + '|' + s.dur + '|' + (s.frenzy ? 1 : 0) + '|' + S.qkey;
   if (schedMemo.key === key) return schedMemo.v;
   const hunt = start + s.head * MIN, every = s.ping * MIN, end = hunt + s.dur * MIN;
   const fs = s.frenzy ? Math.max(hunt + every, end - Math.min(5, s.dur / 3) * MIN) : null;
@@ -485,13 +501,36 @@ function T() {
   for (let x = hunt; x < (fs ?? end) - 500; x += every) { pings.push(x); reg.push(x); }
   if (fs) for (let x = fs; x < end - 500; x += .5 * MIN) if (!pings.length || x - pings[pings.length - 1] > 1000) pings.push(x);
   const steps = fs ? Math.max(1, reg.length) : Math.max(1, reg.length - 1);   // the last regular ping reaches the final size
-  for (const [i, tm] of Object.entries(S.quick)) {   // Quick ping: that ping (and its zone step) happens early
-    const old = pings[i]; if (old == null || tm >= old) continue;
+  for (const [i, q] of Object.entries(S.quick)) {   // Quick ping: that ping (and its zone step) happens early
+    const tm = q.tm + pzShift(q.at || q.tm, q.tm), old = pings[i]; if (old == null || tm >= old) continue;
     pings[i] = tm; const j = reg.indexOf(old); if (j >= 0) reg[j] = tm;
   }
   const v = { start, hunt, every, end, fs, pings, reg, steps };
   schedMemo = { key, v };
   return v;
+}
+/* Pause: while the host has the hunt paused, the game clock stands still. On resume the start time moves
+   forward by the paused time, so timers, pings and the zone carry on where they left off (after a 3-2-1).
+   room.pz lists each pause {a: when it began, d: how long} so older timestamps can be lined up. */
+const RESUME_CD = 3000;
+function clock() {
+  const r = S.room, n = now();
+  if (!r || r.phase !== 'live') return n;
+  if (r.paused) return r.paused.at;
+  return r.resumeAt && n < r.resumeAt ? r.resumeAt : n;
+}
+const isPaused = () => { const r = S.room; return !!r && r.phase === 'live' && (!!r.paused || (!!r.resumeAt && now() < r.resumeAt)); };
+const pzShift = (from, to) => (S.room?.pz || []).reduce((t, p) => t + (p.a >= from && p.a < to ? p.d : 0), 0);
+const gt = abs => abs + pzShift(abs, Infinity);   // a real timestamp on the paused-adjusted timeline
+function pauseHunt() {
+  const r = S.room, t = T(), n = now();
+  if (!isHost() || r.phase !== 'live' || isPaused() || n < t.start || outcome()) return;
+  pubState({ paused: { at: n, by: S.me } });
+}
+function resumeHunt() {
+  const r = S.room; if (!isHost() || !r.paused) return;
+  const R = now() + RESUME_CD, d = R - r.paused.at;
+  pubState({ paused: null, resumeAt: R, startAt: r.startAt + d, pz: [...(r.pz || []), { a: r.paused.at, d }] });
 }
 function pingIdx(n) { const p = T().pings; let k = -1; for (let i = 0; i < p.length && p[i] <= n; i++) k = i; return k; }
 function nextPingAt(n) { return T().pings.find(x => x > n) ?? null; }
@@ -627,16 +666,18 @@ function squadOf(id) {
 }
 const sqName = n => SQUADS[n] + ' squad';
 const tcls = id => { const n = roleOf(id) === 'r' || (S.room?.roles?.[id] === 'r') ? squadOf(id) : null; return n == null ? '' : ' t' + n; };
+const kicked = id => !!S.room?.kicked?.[id] || (!!S.room?.locked && !(S.room.allow || []).includes(id) && id !== S.room.host);
 function lobbyPlayers() {
-  return Object.values(S.players).filter(p => !p.left && (p.id === S.me || now() - p.t < 120000))
+  return Object.values(S.players).filter(p => !p.left && !kicked(p.id) && (p.id === S.me || now() - p.t < 120000))
     .sort((a, b) => (a.joined || 0) - (b.joined || 0));
 }
 function gamePlayers() {
   const ids = new Set(Object.keys(S.room?.roles || {}));
   for (const p of Object.values(S.players)) if (!p.left && fresh(p)) ids.add(p.id);
+  for (const id of ids) if (S.room?.kicked?.[id]) ids.delete(id);
   return [...ids].map(id => S.players[id] || { id, name: 'Player' });
 }
-function initialRunners() { return Object.keys(S.room.roles || {}).filter(id => S.room.roles[id] === 'r'); }
+function initialRunners() { return Object.keys(S.room.roles || {}).filter(id => S.room.roles[id] === 'r' && !S.room.kicked?.[id]); }
 function outcome() {
   const r = S.room;
   if (!r || r.phase === 'lobby') return null;
@@ -645,7 +686,7 @@ function outcome() {
   if (isAsn()) {
     const alive = r.ring.filter(id => !S.caught[id]);
     if (alive.length <= 1) return { winner: 'a', at: Math.max(r.startAt, ...Object.values(S.caught).map(c => c.at)) };
-    if (now() >= T().end) return { winner: 'a', at: T().end, timeUp: true };
+    if (clock() >= T().end) return { winner: 'a', at: T().end, timeUp: true };
     return null;
   }
   if (mode().cps) {
@@ -653,7 +694,7 @@ function outcome() {
     if (total && got.length >= total) return { winner: 'r', at: Math.max(...got.map(c => c.at)) };
   }
   if (runners.length && !left.length) return { winner: 'h', at: Math.max(...runners.map(id => S.caught[id].at)) };
-  if (now() >= T().end) return { winner: mode().cps ? 'h' : 'r', at: T().end, timeUp: true };
+  if (clock() >= T().end) return { winner: mode().cps ? 'h' : 'r', at: T().end, timeUp: true };
   return null;
 }
 /* power-ups */
@@ -662,7 +703,8 @@ function pwUsed(k) { const m = S.players[S.me] || {}; return m.pu && m.pu.round 
 const pwLeft = k => pwSet().uses - pwUsed(k);
 function pwSpend(k, extra) { const m = S.players[S.me] || {}, rd = S.room.round; const pu = m.pu && m.pu.round === rd ? { ...m.pu } : { round: rd }; pu[k] = (pu[k] || 0) + 1; pubMe({ ...extra, pu }); sfx('power'); }
 function usePower(k) {
-  const n = now(), t = T(), rd = S.room.round, me = S.players[S.me] || {};
+  const n = clock(), t = T(), rd = S.room.round, me = S.players[S.me] || {};
+  if (isPaused()) return toast('The hunt is paused');
   if (pwLeft(k) <= 0) return toast('No uses left');
   if (n < t.start) return toast('Wait for the countdown');
   const kNext = n < t.hunt ? 0 : pingIdx(n) + 1;
@@ -673,7 +715,7 @@ function usePower(k) {
     toast('Ghost on. You\u2019ll vanish from the next ping.'); say('Ghost on. You will vanish from the next ping.');
   } else if (k === 'decoy') {
     if (nextPingAt(n) == null && n >= t.hunt) return toast('There are no more pings this hunt');
-    S.picking = { k: 'decoy', until: n + 30000 };
+    S.picking = { k: 'decoy', until: now() + 30000 };
     toast('Tap the map where you want your fake ping to show');
   } else if (k === 'radar') {
     if (n < t.hunt) return toast('Radar unlocks when the head start ends');
@@ -681,7 +723,7 @@ function usePower(k) {
     pwSpend('radar'); pub('e', ev, false); onEvent(ev);
   } else if (k === 'sniff') {
     if (n < t.hunt) return toast('Sniff unlocks when the head start ends');
-    pwSpend('sniff'); S.sniffUntil = n + 20000; say('Sniffing for runners.');
+    pwSpend('sniff'); S.sniffUntil = now() + 20000; say('Sniffing for runners.');
   } else if (k === 'smoke' || k === 'double') {
     if (nextPingAt(n) == null && n >= t.hunt) return toast('There are no more pings this hunt');
     const f = k === 'smoke' ? ['sk', 'sr'] : ['wk', 'wr'];
@@ -689,7 +731,7 @@ function usePower(k) {
     pwSpend(k, { [f[0]]: kNext, [f[1]]: rd });
     toast(k === 'smoke' ? 'Smoke screen on. Your next ping will be a fuzzy circle.' : 'Double ping on. Your next ping shows a fake pin too.'); say(POWERS[k].name + ' on.');
   } else if (k === 'scout') {
-    pwSpend('scout'); S.scoutUntil = n + SCOUT; say(isAsn() ? 'Scouting your hunter.' : 'Scouting the hunters.');
+    pwSpend('scout'); S.scoutUntil = now() + SCOUT; say(isAsn() ? 'Scouting your hunter.' : 'Scouting the hunters.');
   } else if (k === 'blackout') {
     if (n < t.hunt) return toast('Blackout unlocks when the head start ends');
     const ev = { k: 'blackout', eid: rid(10), by: S.me, at: n, round: rd };
@@ -699,15 +741,15 @@ function usePower(k) {
     const i = pingIdx(n) + 1, next = t.pings[i];
     if (next == null) return toast('There are no more pings this hunt');
     if (S.quick[i]) return toast('The next ping is already coming early');
-    if (next - n <= QUICK_WARN + 5000) return toast('The next ping is almost here already');
-    const tm = Math.max(n + QUICK_WARN, next - MIN), mine = (S.players[S.me]?.qp || []).filter(q => q.round === rd);
+    if (next - now() <= QUICK_WARN + 5000) return toast('The next ping is almost here already');
+    const tm = Math.max(now() + QUICK_WARN, next - MIN), mine = (S.players[S.me]?.qp || []).filter(q => q.round === rd);
     const ev = { k: 'quick', eid: rid(10), by: S.me, i, tm, at: n, round: rd };
-    pwSpend('quick', { qp: [...mine, { i, tm, round: rd }] }); pub('e', ev, false); onEvent(ev);
+    pwSpend('quick', { qp: [...mine, { i, tm, round: rd, at: n }] }); pub('e', ev, false); onEvent(ev);
   }
   render();
 }
 function placeDecoy(pt) {
-  const n = now(), t = T(), kNext = n < t.hunt ? 0 : pingIdx(n) + 1;
+  const n = clock(), t = T(), kNext = n < t.hunt ? 0 : pingIdx(n) + 1;
   S.picking = null;
   pwSpend('decoy', { dk: kNext, dr: S.room.round, dpos: pt });
   toast('Decoy set. Your next ping will show that spot.'); say('Decoy set.');
@@ -721,39 +763,39 @@ function tagGap(id) {
   if (!p?.loc || !fresh(p)) return { ok: true, why: 'can\u2019t check distance' };
   const d = dist([S.loc.lat, S.loc.lng], [p.loc.lat, p.loc.lng]);
   const allow = R + Math.min(40, ((S.loc.acc || 20) + (p.loc.acc || 20)) / 2);
-  return { ok: d <= allow, d, why: Math.round(d) + ' m away' };
+  return { ok: d <= allow, d, why: mLabel(d) + ' away' };
 }
 function inRange(id) {   // checked only when you confirm, and without saying how far, so the list can't be used to find people
   const g = tagGap(id);
   if (!g || g.ok) return true;
-  toast(!S.loc ? 'Waiting for your GPS. Try again in a moment.' : `Too far apart to count. You need to be within ${S.room.settings.range} m.`);
+  toast(!S.loc ? 'Waiting for your GPS. Try again in a moment.' : `Too far apart to count. You need to be within ${mLabel(S.room.settings.range)}.`);
   return false;
 }
 const center = () => isPoly() ? centroid(S.room.settings.poly) : (S.room?.settings?.center || (S.loc ? [S.loc.lat, S.loc.lng] : null));
 const outside = pos => {
-  if (isPoly()) return !inPoly(pos, zonePolyAt(now()));
-  const c = center(); return !!c && dist(pos, c) > radiusAt(now());
+  if (isPoly()) return !inPoly(pos, zonePolyAt(clock()));
+  const c = center(); return !!c && dist(pos, c) > radiusAt(clock());
 };
 
 /* What can I see of player p right now? */
 function seen(p) {
-  const r = S.room, n = now();
+  const r = S.room, n = clock(), rn = now();
   if (p.id === S.me) return S.loc ? { kind: 'me', pos: [S.loc.lat, S.loc.lng] } : null;
   const live = p.loc && fresh(p) ? [p.loc.lat, p.loc.lng] : null;
   const my = roleOf(S.me), their = roleOf(p.id);
   if (!r || r.phase === 'lobby' || outcome() || my === 'x') return live && { kind: 'live', pos: live };
   if (their === 'x') return null;
-  if (S.scoutUntil > n && my === 'r' && live && (isAsn() ? p.id === hunterOf(S.me) : their === 'h')) return { kind: 'live', pos: live, scout: true };
+  if (S.scoutUntil > rn && my === 'r' && live && (isAsn() ? p.id === hunterOf(S.me) : their === 'h')) return { kind: 'live', pos: live, scout: true };
   if (isAsn()) {
     if (p.id !== targetOf(S.me) || n < T().hunt) return null;
     if (live && outside(live)) return { kind: 'live', pos: live, out: true };
-    return p.pr === r.round && p.pl ? { kind: 'ping', pos: p.pl, age: n - p.pt, fog: p.pfk === p.pk ? SMOKE_R : 0, ghost: p.pgk != null && p.pgk === p.pk, pos2: p.p2k === p.pk ? p.p2 : null } : null;
+    return p.pr === r.round && p.pl ? { kind: 'ping', pos: p.pl, age: rn - p.pt, fog: p.pfk === p.pk ? SMOKE_R : 0, ghost: p.pgk != null && p.pgk === p.pk, pos2: p.p2k === p.pk ? p.p2 : null } : null;
   }
   if (my === their) return my === 'r' && mode().squads && squadOf(p.id) !== squadOf(S.me) ? null : live && { kind: 'live', pos: live };
   if (n < T().hunt) return null;
   if (my === 'h' && live && outside(live)) return { kind: 'live', pos: live, out: true };
   if ((my === 'h') || (my === 'r' && mode().twoWay)) {
-    if (p.pr === r.round && p.pl) return { kind: 'ping', pos: p.pl, age: n - p.pt, fog: their === 'r' ? Math.max(mode().fog || 0, p.pfk === p.pk ? SMOKE_R : 0) : 0, ghost: p.pgk != null && p.pgk === p.pk, pos2: their === 'r' && p.p2k === p.pk ? p.p2 : null };
+    if (p.pr === r.round && p.pl) return { kind: 'ping', pos: p.pl, age: rn - p.pt, fog: their === 'r' ? Math.max(mode().fog || 0, p.pfk === p.pk ? SMOKE_R : 0) : 0, ghost: p.pgk != null && p.pgk === p.pk, pos2: their === 'r' && p.p2k === p.pk ? p.p2 : null };
   }
   return null;
 }
@@ -784,7 +826,7 @@ function startLocation() {
 function stopLocation() { if (S.watch != null) navigator.geolocation.clearWatch(S.watch); S.watch = null; }
 function calmPhase() {
   const r = S.room; if (!r) return true;
-  return r.phase === 'lobby' || (r.phase === 'live' && !!r.startAt && now() < T().hunt);
+  return r.phase === 'lobby' || (r.phase === 'live' && !!r.startAt && clock() < T().hunt);
 }
 /* GPS smoothing: small wobbles inside the reported accuracy are averaged out (a simple Kalman filter),
    real moves snap straight through, and a sudden much worse reading is ignored for up to 20 s */
@@ -886,6 +928,7 @@ function toast(msg, cls = '') {
   clearTimeout(toastT); toastT = setTimeout(() => { el.className = cls; }, 3800);
 }
 function modal({ title, body = '', actions = [] }) {
+  S.modalFrom = document.activeElement;
   $('#m-title').textContent = title; $('#m-body').innerHTML = body; $('#m-body').onclick = null;
   const act = $('#m-act'); act.innerHTML = '';
   for (const a of actions) {
@@ -894,8 +937,9 @@ function modal({ title, body = '', actions = [] }) {
     act.append(b);
   }
   $('#modal').hidden = false;
+  setTimeout(() => $('#m-title').focus({ preventScroll: true }), 30);   // screen readers start reading at the title
 }
-function closeModal() { $('#modal').hidden = true; }
+function closeModal() { if ($('#modal').hidden) return; $('#modal').hidden = true; try { S.modalFrom?.focus?.({ preventScroll: true }); } catch {} }
 async function keepAwake(on) {
   if (on && !S.wake && 'wakeLock' in navigator && document.visibilityState === 'visible') {
     try { S.wake = await navigator.wakeLock.request('screen'); S.wake.addEventListener('release', () => { S.wake = null; }); } catch {}
@@ -951,6 +995,39 @@ function setTiles() {
   if (!TILES || tiles) return;
   tiles = L.tileLayer(TILES, { maxZoom: 19, attribution: '\u00a9 <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' }).addTo(map);
 }
+const bigOn = () => LS.get('prowl.big', false);
+function phoneText() {
+  if (!CSS.supports('font', '-apple-system-body')) return 1;
+  const e = document.createElement('div'); e.style.cssText = 'font:-apple-system-body;position:absolute;visibility:hidden'; document.body.append(e);
+  const px = parseFloat(getComputedStyle(e).fontSize) || 17; e.remove(); return px / 17;
+}
+function applyText() {
+  const f = Math.min(1.45, Math.max(1, Math.min(1.3, phoneText())) * (bigOn() ? 1.2 : 1));
+  document.documentElement.style.setProperty('--fs', f.toFixed(3));
+  document.body.classList.toggle('bigtext', f > 1.01);
+}
+function setBig(on) { LS.set('prowl.big', on); applyText(); toast(on ? 'Larger text on' : 'Larger text off'); render(); }
+function setUnits(u) { LS.set('prowl.units', u); S.room && (document.querySelector('#l-sum')._h = null); toast(u === 'ft' ? 'Distances in feet and miles' : 'Distances in meters'); render(); }
+/* Options: settings that only affect this phone */
+function openOptions() {
+  const row = (id, t, d, on) => `<button class="tog" id="${id}" role="switch" aria-checked="${on}"><span class="tx"><b>${t}</b><span>${d}</span></span><i class="sw ${on ? 'on' : ''}"></i></button>`;
+  const html = () => row('op-voice', 'Voice announcements', 'Says pings, warnings and catches out loud.', voiceOn()) +
+    row('op-sound', 'Sound effects', 'Beeps for pings, the countdown and catches. Vibration stays on.', soundOn()) +
+    row('op-sun', 'Sunlight mode', 'A light, high-contrast look for bright sun.', sunOn()) +
+    row('op-big', 'Larger text', 'Makes all text bigger. Prowl also follows your iPhone\u2019s text size.', bigOn()) +
+    `<div class="lbl">Distances</div><div class="segs" style="--n:2" role="group" aria-label="Distances"><button class="opt ${unitsFt() ? '' : 'on'}" id="op-m" data-u="m" aria-pressed="${!unitsFt()}">Meters</button><button class="opt ${unitsFt() ? 'on' : ''}" id="op-ft" data-u="ft" aria-pressed="${unitsFt()}">Feet and miles</button></div>`;
+  modal({ title: 'Options', body: `<p class="mut">These only change things on your phone.</p><div class="opts">${html()}</div>`, actions: [{ label: 'Done', cls: 'btn primary' }] });
+  $('#m-body').onclick = e => {
+    const b = e.target.closest('button'); if (!b) return;
+    if (b.id === 'op-voice') setVoice(!voiceOn());
+    else if (b.id === 'op-sound') setSound(!soundOn());
+    else if (b.id === 'op-sun') setSun(!sunOn());
+    else if (b.id === 'op-big') setBig(!bigOn());
+    else if (b.dataset.u) setUnits(b.dataset.u);
+    else return;
+    $('#m-body .opts').innerHTML = html();
+  };
+}
 function setSun(on) {
   LS.set('prowl.sun', on);
   document.body.classList.toggle('sun', on);
@@ -958,6 +1035,7 @@ function setSun(on) {
   setTiles(); toast(on ? 'Sunlight mode on' : 'Sunlight mode off'); render();
 }
 document.body.classList.toggle('sun', sunOn());
+applyText();
 if (sunOn()) document.querySelector('meta[name=theme-color]').content = '#f4f2ec';
 setTiles();
 const zoneMask = L.polygon([], { stroke: false, fillColor: '#000', fillOpacity: .42, interactive: false }).addTo(map);
@@ -1023,7 +1101,7 @@ function circlePts(c, r) {
 function drawZone() {
   const r = S.room, c = r && center();
   if (!c || S.view === 'home' || S.view === 'wait' || (S.view === 'edit' && S.editShape !== 'cps' && S.editShape !== 'final')) { zoneMask.setLatLngs([]); zoneNow.remove(); zoneNext.remove(); zonePolyNow.remove(); zonePolyNext.remove(); return; }
-  const world = [[85, -180], [85, 180], [-85, 180], [-85, -180]], n = S.replay ? S.room.startAt + S.replay.t : now();
+  const world = [[85, -180], [85, 180], [-85, 180], [-85, -180]], n = S.replay ? S.room.startAt + S.replay.t : clock();
   if (isPoly()) {
     zoneNow.remove(); zoneNext.remove();
     const cur = zonePolyAt(n), editing = S.view === 'edit';
@@ -1049,13 +1127,15 @@ function drawPlayers() {
     const role = roleOf(p.id);
     const cls = ['pin', role, v.kind === 'me' ? 'me' : '', v.kind === 'ping' ? 'ping' : '', v.out ? 'out' : ''].join(' ') + (role === 'r' ? tcls(p.id) : '');
     const label = v.kind === 'me' ? 'You' : v.kind === 'ping' ? `${p.name} \u00b7 ${ago(v.age)}${v.ghost ? ' \u00b7 ghosted' : ''}` : v.scout ? `${p.name} \u00b7 scouted` : v.out ? `${p.name} \u00b7 outside zone` : p.name;
-    const html = `<div class="${cls}">${esc(initials(p.name))}<span class="plabel">${esc(label)}</span></div>`;
+    const html = `<div class="${cls}">${avt(p.id, p.name)}<span class="plabel">${esc(label)}</span></div>`;
+    const spoken = `${v.kind === 'me' ? 'You' : p.name}, ${role === 'h' ? 'hunter' : role === 'r' ? 'runner' : 'out'}${v.kind === 'ping' ? ', pinged ' + ago(v.age) : v.out ? ', outside the zone' : ''}`;
     const spots = [[p.id, v.pos]]; if (v.pos2) spots.push([p.id + '~2', v.pos2]);   // Double ping: two identical pins
     for (const [key, pos] of spots) {
       keep.add(key);
       let m = S.mk[key];
       if (!m) { m = S.mk[key] = L.marker(pos, { icon: L.divIcon({ className: 'pinw', html, iconSize: [34, 34], iconAnchor: [17, 17] }), zIndexOffset: v.kind === 'me' ? 1000 : 0, keyboard: false }).addTo(map); m._h = html; }
       else { m.setLatLng(pos); if (m._h !== html) { m.setIcon(L.divIcon({ className: 'pinw', html, iconSize: [34, 34], iconAnchor: [17, 17] })); m._h = html; } }
+      if (m._icon && m._icon.getAttribute('aria-label') !== spoken) { m._icon.setAttribute('aria-label', spoken); m._icon.setAttribute('role', 'img'); }
       if (v.kind === 'ping' && m._rip !== p.pt) { if (v.age < 4000 && S.view === 'game') ripple(pos, role); m._rip = p.pt; }
       if (v.fog) { (fogs[key] ||= L.circle(pos, { radius: v.fog, color: '#2fc4ff', weight: 2, dashArray: '4 6', fillOpacity: .12, interactive: false }).addTo(map)).setLatLng(pos).setRadius(v.fog); }
       else if (fogs[key]) { fogs[key].remove(); delete fogs[key]; }
@@ -1069,7 +1149,7 @@ function drawCps() {
   const r = S.room, list = r && mode().cps && ['lobby', 'game', 'over'].includes(S.view) ? (r.settings.cps || []) : [];
   while (cpMk.length > list.length) cpMk.pop().remove();
   list.forEach((c, i) => {
-    const got = S.cpd[i] && (!S.replay || S.cpd[i].at <= S.room.startAt + S.replay.t) ? S.cpd[i] : null, holding = S.hold[i];
+    const got = S.cpd[i] && (!S.replay || gt(S.cpd[i].at) <= S.room.startAt + S.replay.t) ? S.cpd[i] : null, holding = S.hold[i];
     const html = `<div class="cp${got ? ' got' : ''}${holding ? ' hold' : ''}">${got ? '\u2713' : i + 1}<span class="plabel">${got ? esc(got.by === S.me ? 'You' : nameOf(got.by)) : 'Checkpoint ' + (i + 1)}</span></div>`;
     if (!cpMk[i]) { cpMk[i] = L.marker(c, { icon: L.divIcon({ className: 'pinw', html, iconSize: [36, 36], iconAnchor: [18, 18] }), keyboard: false, interactive: false, zIndexOffset: -100 }).addTo(map); cpMk[i]._h = html; }
     else { cpMk[i].setLatLng(c); if (cpMk[i]._h !== html) { cpMk[i].setIcon(L.divIcon({ className: 'pinw', html, iconSize: [36, 36], iconAnchor: [18, 18] })); cpMk[i]._h = html; } }
@@ -1094,7 +1174,7 @@ function fitZone() {
   const h = map.getSize().y;
   const bottom = S.view === 'game' ? 200 : (S.view === 'lobby' || S.view === 'over') ? Math.round(h * .66) + 10 : 40;
   const top = S.view === 'game' ? 90 : 20;
-  fitPts(isPoly() ? zonePolyAt(now()) : circlePts(c, radiusAt(now())), top, bottom);
+  fitPts(isPoly() ? zonePolyAt(clock()) : circlePts(c, radiusAt(clock())), top, bottom);
 }
 
 /* ---------- replay ---------- */
@@ -1114,12 +1194,12 @@ function openReplay() {
     const tr = trackOf(id), all = tr.p.map(q => [q[1] / 1e5, q[2] / 1e5]);
     L.polyline(all, { color: col(id), weight: 2, opacity: .25, interactive: false }).addTo(rpLayer);
     R.lines[id] = L.polyline([], { color: col(id), weight: 4, opacity: .9, interactive: false }).addTo(rpLayer);
-    const role = r.roles[id], html = `<div class="pin ${role}${role === 'r' ? tcls(id) : ''}">${esc(initials(nameOf(id)))}<span class="plabel">${esc(nameOf(id))}</span></div>`;
+    const role = r.roles[id], html = `<div class="pin ${role}${role === 'r' ? tcls(id) : ''}">${avt(id)}<span class="plabel">${esc(nameOf(id))}</span></div>`;
     R.dots[id] = L.marker(all[0], { icon: L.divIcon({ className: 'pinw', html, iconSize: [34, 34], iconAnchor: [17, 17] }), keyboard: false, interactive: false });
   }
   for (const [id, c] of Object.entries(S.caught)) {
-    const tr = trackOf(id), pos = tr && posAt(tr, c.at - r.startAt);
-    if (pos) R.xs.push({ at: c.at - r.startAt, m: L.marker(pos, { icon: L.divIcon({ className: 'pinw', html: `<div class="rpx">\u2715<span class="plabel">${esc(nameOf(id))} caught</span></div>`, iconSize: [28, 28], iconAnchor: [14, 14] }), keyboard: false, interactive: false }) });
+    const tr = trackOf(id), pos = tr && posAt(tr, gt(c.at) - r.startAt);
+    if (pos) R.xs.push({ at: gt(c.at) - r.startAt, m: L.marker(pos, { icon: L.divIcon({ className: 'pinw', html: `<div class="rpx">\u2715<span class="plabel">${esc(nameOf(id))} caught</span></div>`, iconSize: [28, 28], iconAnchor: [14, 14] }), keyboard: false, interactive: false }) });
   }
   $('#rp-legend').innerHTML = ids.map(id => `<span><i style="background:${col(id)}"></i>${esc(nameOf(id))}</span>`).join('');
   render();
@@ -1139,7 +1219,7 @@ function drawReplay() {
   for (const id of Object.keys(R.dots)) {
     const tr = trackOf(id), sec = R.t / 1000, pos = posAt(tr, R.t);
     R.lines[id].setLatLngs(tr.p.filter(q => q[0] <= sec).map(q => [q[1] / 1e5, q[2] / 1e5]).concat(pos ? [pos] : []));
-    const c = S.caught[id], gone = c && !mode().convert && c.at - r.startAt < R.t;
+    const c = S.caught[id], gone = c && !mode().convert && gt(c.at) - r.startAt < R.t;
     if (pos && !gone) { R.dots[id].setLatLng(pos); if (!rpLayer.hasLayer(R.dots[id])) R.dots[id].addTo(rpLayer); }
     else if (rpLayer.hasLayer(R.dots[id])) R.dots[id].remove();
   }
@@ -1180,7 +1260,7 @@ function draw() {
     if (v === 'over') stopLocation(); else if (S.key && v !== 'home') startLocation();   // battery: no GPS on the results screen
   }
   if (S.pocket && v !== 'game') pocket(false);
-  if (v !== 'game') { $('#count').hidden = true; $('#black').hidden = true; }
+  if (v !== 'game') { $('#count').hidden = true; $('#black').hidden = true; $('#pause').hidden = true; }
   if (v === 'home') drawHome();
   if (v === 'lobby' || v === 'settings') drawLobby();
   if (v === 'settings') drawSettings();
@@ -1195,6 +1275,7 @@ function draw() {
   drawZone(); drawPlayers(); drawCps(); syncCompass();
 }
 function drawHome() {
+  $('#h-emoji').innerHTML = S.emoji ? `<span class="em">${esc(S.emoji)}</span>` : esc(initials(S.name || '?'));
   const inst = $('#h-install');
   inst.hidden = !!(navigator.standalone || matchMedia('(display-mode: standalone)').matches);
   const last = lastHunt();
@@ -1204,11 +1285,13 @@ function drawHome() {
 function playerRow(p, extra) {
   const role = roleOf(p.id);
   const tags = (p.id === S.me ? '<span class="tag">you</span>' : '') + (S.room?.host === p.id ? '<span class="tag">host</span>' : '');
-  return `<li><div class="av ${role}${role === 'r' ? tcls(p.id) : ''}">${esc(initials(p.name))}</div><div class="pinfo"><b>${esc(p.name)}${tags}</b>${extra}</div></li>`;
+  const more = isHost() && p.id !== S.me ? `<button class="more" data-menu="${esc(p.id)}" aria-label="Host options for ${esc(p.name)}">${ico('i-more')}</button>` : '';
+  const av = p.id === S.me && S.room?.phase === 'lobby' ? `<button class="av mine ${role}${role === 'r' ? tcls(p.id) : ''}" data-emoji aria-label="Change your emoji">${avt(p.id, p.name)}</button>` : `<div class="av ${role}${role === 'r' ? tcls(p.id) : ''}">${avt(p.id, p.name)}</div>`;
+  return `<li>${av}<div class="pinfo"><b>${esc(p.name)}${tags}</b>${extra}</div>${more}</li>`;
 }
 function zoneSummary(s) {
   const shape = s.shape || 'circle';
-  if (shape === 'circle') return ['Zone \u00b7 circle', mLabel(s.r0).replace(/ m$/, '') + '\u2192' + mLabel(s.r1)];
+  if (shape === 'circle') { const a = mLabel(s.r0), b = mLabel(s.r1); return ['Zone \u00b7 circle', (a.split(' ')[1] === b.split(' ')[1] ? a.split(' ')[0] : a) + '\u2192' + b]; }
   const fin = s.fin === -1 ? ' \u2192 drawn' : s.fin === 1 ? '' : ' \u2192 ' + Math.round(s.fin * 100) + '%';
   if (shape === 'square') return ['Zone \u00b7 square', mLabel(s.sq || 600) + fin];
   return ['Zone \u00b7 drawn', isPoly() ? s.poly.length + ' corners' + fin : 'Not drawn yet'];
@@ -1246,7 +1329,7 @@ function goTab(tab, jump) {
   body.scrollTo({ top: tab === 'mode' ? 0 : pane.offsetTop - 8, behavior: jump ? 'auto' : 'smooth' });
   markTab(tab);
 }
-function markTab(tab) { for (const b of document.querySelectorAll('#s-tabs [data-tab]')) b.classList.toggle('a', b.dataset.tab === tab); }
+function markTab(tab) { for (const b of document.querySelectorAll('#s-tabs [data-tab]')) { b.classList.toggle('a', b.dataset.tab === tab); b.setAttribute('aria-selected', b.dataset.tab === tab); } }
 function spyTabs() {
   if (S.tabPin && now() < S.tabPin.until) return markTab(S.tabPin.tab);
   const body = $('#s-body'); let cur = 'mode';
@@ -1262,9 +1345,6 @@ function drawLobby() {
   const meReady = S.players[S.me]?.ready === r.round;
   $('#l-ready').textContent = meReady ? 'Ready \u2713  (tap to undo)' : 'I\u2019m ready';
   $('#l-ready').className = 'btn big ' + (meReady ? 'readyon' : 'primary'); $('#l-ready').hidden = host;
-  $('#l-voice').textContent = 'Voice: ' + (voiceOn() ? 'on' : 'off');
-  $('#l-sound').textContent = 'Sounds: ' + (soundOn() ? 'on' : 'off');
-  $('#l-sun').textContent = 'Sunlight: ' + (sunOn() ? 'on' : 'off');
   $('#l-locwarn').hidden = !S.locErr; $('#l-locwarn').textContent = S.locErr || '';
   const hostRec = S.players[r.host];
   $('#l-takeover').hidden = host || (hostRec && now() - hostRec.t < 75000 && !hostRec.left);
@@ -1273,7 +1353,7 @@ function drawLobby() {
   $('#l-mname').textContent = (MODES[s.mode] || MODES.pack).name;
   $('#l-msettings').lastChild.textContent = host ? 'Match settings' : 'View rules';
   const ncp = (s.cps || []).length;
-  const extras = [s.frenzy && 'Frenzy', s.range && `Catch ${s.range} m`, M.squads && `${nsq()} squads`, M.cps && `${ncp} checkpoint${ncp === 1 ? '' : 's'}`].filter(Boolean).join(' \u00b7 ') || 'None';
+  const extras = [s.frenzy && 'Frenzy', s.range && `Catch ${mLabel(s.range)}`, M.squads && `${nsq()} squads`, M.cps && `${ncp} checkpoint${ncp === 1 ? '' : 's'}`].filter(Boolean).join(' \u00b7 ') || 'None';
   const tiles = [['Head start', s.head + ' min', 'time'], ['Pings every', s.ping + ' min', 'time'], ['Length', s.dur + ' min', 'time'], [...zoneSummary(s), 'zone'],
     ['Power-ups', pw.on ? pw.uses + (pw.uses === 1 ? ' use each' : ' uses each') : 'Off', 'powers'], ['Extras', extras, 'extras']];
   const sum = tiles.map(([k, v, tab]) => `<button class="st" data-tab="${tab}"><small>${k}</small><b>${esc(v)}</b></button>`).join('');
@@ -1286,7 +1366,7 @@ function drawLobby() {
   $('#l-players').innerHTML = ps.map(p => {
     const role = roleOf(p.id);
     const rdy = p.id === r.host ? '' : p.ready === r.round ? '<b class="ok">\u2713 Ready</b>' : '<span class="warn-t">Not ready</span>';
-    const gps = !p.loc ? '<span class="bad">no location yet</span>' : p.loc.acc > 40 ? `<span class="warn-t">weak GPS (\u00b1${p.loc.acc}\u00a0m)</span>` : `GPS\u00a0\u00b1${p.loc.acc || '?'}\u00a0m`;
+    const gps = !p.loc ? '<span class="bad">no location yet</span>' : p.loc.acc > 40 ? `<span class="warn-t">weak GPS (\u00b1${mLabel(p.loc.acc).replace(' ', '\u00a0')})</span>` : `GPS\u00a0\u00b1${p.loc.acc ? mLabel(p.loc.acc).replace(' ', '\u00a0') : '?'}`;
     const status = `<span>${rdy}${rdy ? ' \u00b7 ' : ''}${gps}</span>`;
     let chip = M.assassin ? '<span class="chip asn">Assassin</span>'
       : `<div class="seg2" role="group" aria-label="Role for ${esc(p.name)}">${['h', 'r'].map(x => `<button class="${role === x ? 'on ' + x : ''}" data-role="${esc(p.id)}" data-to="${x}" ${host ? '' : 'disabled'} aria-pressed="${role === x}">${x === 'h' ? 'Hunter' : 'Runner'}</button>`).join('')}</div>`;
@@ -1298,6 +1378,8 @@ function drawLobby() {
   }).join('');
   $('#l-even').hidden = !host || !M.squads;
   $('#l-shuffle').hidden = !host || !!M.assassin;
+  $('#l-lock').hidden = !host; $('#l-lock').textContent = r.locked ? 'Unlock' : 'Lock';
+  $('#l-locked').hidden = !r.locked;
   $('#l-sqtip').hidden = !M.squads;
   // your powers
   $('#l-loadrow').hidden = !pw.on;
@@ -1337,7 +1419,7 @@ function drawSettings() {
   const sw = (k, on, title, desc) => `<button class="tog" data-set="${k}" data-val="${on ? 0 : 1}" ${dis} role="switch" aria-checked="${!!on}"><span class="tx"><b>${title}</b><span>${desc}</span></span><i class="sw ${on ? 'on' : ''}"></i></button>`;
   const put = (sel, html) => { const el = $(sel); if (el._h !== html) { el.innerHTML = html; el._h = html; } };
   put('#s-mode', `<h3 class="shd">Game mode</h3>` + Object.entries(MODES).map(([k, m]) =>
-    `<button class="mdc ${s.mode === k ? 'on' : ''}" data-set="mode" data-val="${k}" ${dis}><span class="mi">${ico(MODE_IC[k])}</span><span class="tx"><b>${m.name}</b><span>${m.desc}</span></span><i class="radio"></i></button>`).join('') +
+    `<button class="mdc ${s.mode === k ? 'on' : ''}" data-set="mode" data-val="${k}" ${dis}><span class="mi">${ico(MODE_IC[k])}</span><span class="tx"><b>${m.name}</b><span>${U(m.desc)}</span></span><i class="radio"></i></button>`).join('') +
     (s.mode === 'squads' ? lbl('Number of squads') + seg('nsq', [2, 3, 4], s.nsq ?? DEFAULTS.nsq, x => x + ' squads') : ''));
   put('#s-time', `<h3 class="shd">Time</h3>` + timeline(s) +
     lbl('Head start') + seg('head', OPTS[0].vals, s.head, x => x, 'min') +
@@ -1346,7 +1428,7 @@ function drawSettings() {
     lbl('Final frenzy') + sw('frenzy', s.frenzy, 'Last 5 minutes go wild', 'Pings every 30 seconds and the zone jumps to its final size'));
   put('#s-zone', `<h3 class="shd">Zone</h3>` + lbl('Shape') + `<div class="shapes">${SHAPES.map(([k, l]) => `<button class="shp ${shape === k ? 'on' : ''}" data-set="shape" data-val="${k}" ${dis}>${SHAPE_SVG[k]}<b>${l}</b></button>`).join('')}</div>` +
     OPTS.filter(o => ['r0', 'r1', 'sq', 'fin'].includes(o.k) && o.shapes.includes(shape)).map(o => lbl(o.label) + seg(o.k, o.vals, s[o.k] ?? DEFAULTS[o.k], o.lab || mLabel)).join(''));
-  put('#s-extras', `<h3 class="shd">Extras</h3>` + lbl('Catch range') + `<p class="sdesc">A catch only counts if the two phones are this close.</p>` + seg('range', [0, 20, 35, 50], s.range | 0, x => x ? x + ' m' : 'Off'));
+  put('#s-extras', `<h3 class="shd">Extras</h3>` + lbl('Catch range') + `<p class="sdesc">A catch only counts if the two phones are this close.</p>` + seg('range', [0, 20, 35, 50], s.range | 0, x => x ? mLabel(x) : 'Off'));
   put('#s-powers', `<h3 class="shd">Power-ups</h3>` + sw('pw.on', pw.on, 'Use power-ups this round', 'Players each pick 2 of the allowed ones') +
     (pw.on ? ['r', 'h'].map(sd => lbl(sd === 'r' ? 'Runner powers allowed' : 'Hunter powers allowed') + `<div class="pgrid">${Object.keys(POWERS).filter(k => POWERS[k].side === sd).map(k => powCard(k, !!pw[k], `data-set="pw.${k}" data-val="toggle" ${dis}`)).join('')}</div>`).join('') +
       lbl('Uses of each power') + seg('pw.uses', [1, 2, 3], pw.uses) : ''));
@@ -1368,7 +1450,7 @@ function drawSettings() {
   spyTabs();
 }
 function drawGame() {
-  const r = S.room, n = now(), t = T(), my = roleOf(S.me), M = mode();
+  const r = S.room, n = clock(), rn = now(), t = T(), my = roleOf(S.me), M = mode();
   const roleEl = $('#g-role');
   const mySq = my === 'r' ? squadOf(S.me) : null;
   roleEl.className = 'role ' + my + (mySq != null ? ' t' + mySq : '');
@@ -1389,12 +1471,10 @@ function drawGame() {
     if (cn.textContent !== ct) { cn.textContent = ct; cn.classList.remove('pop'); void cn.offsetWidth; cn.classList.add('pop'); }
     $('#count-s').textContent = isAsn() ? (my === 'r' ? `Your target is ${nameOf(targetOf(S.me))}. Someone is hunting you too.` : '') : my === 'h' ? 'You\u2019re a hunter. Stay put during the head start.' : my === 'r' ? 'You\u2019re a runner. Get ready to run.' : '';
   }
-  $('#g-voice').textContent = 'Voice: ' + (voiceOn() ? 'on' : 'off');
-  $('#g-sound').textContent = 'Sounds: ' + (soundOn() ? 'on' : 'off');
-  $('#g-sun').textContent = 'Sunlight: ' + (sunOn() ? 'on' : 'off');
-  const blind = S.blackUntil > n && my !== 'x';
+  const blind = S.blackUntil > rn && my !== 'x';
   $('#black').hidden = !blind;
-  if (blind) $('#black-t').textContent = fmt(S.blackUntil - n);
+  if (blind) $('#black-t').textContent = fmt(S.blackUntil - rn);
+  drawPause();
   $('#g-phase').textContent = pre ? (my === 'h' ? 'Released in' : 'Head start') : 'Hunt ends in';
   $('#g-time').textContent = fmt((pre ? t.hunt : t.end) - n);
   const nextP = pre ? t.hunt : (nextPingAt(n) ?? t.end);
@@ -1403,7 +1483,7 @@ function drawGame() {
   pingEl.classList.toggle('hot', nextP - n <= 30000 && nextP < t.end);
   const prevP = pre ? t.start : ([...t.pings].reverse().find(x => x <= n) ?? t.hunt);
   $('#g-pprog').style.width = (nextP < t.end ? Math.min(100, Math.max(0, (n - prevP) / Math.max(1, nextP - prevP) * 100)) : 100).toFixed(1) + '%';
-  if (S.pocket) $('#pk-ping').textContent = nextP < t.end ? (pre ? 'Hunt starts in ' : 'Next ping in ') + fmt(nextP - n) : 'Hunt ends in ' + fmt(t.end - n);
+  if (S.pocket) $('#pk-ping').textContent = r.paused ? 'The hunt is paused' : nextP < t.end ? (pre ? 'Hunt starts in ' : 'Next ping in ') + fmt(nextP - n) : 'Hunt ends in ' + fmt(t.end - n);
 
   const runners = initialRunners();
   const left = runners.filter(id => !S.caught[id]).length;
@@ -1432,9 +1512,9 @@ function drawGame() {
   const meRec = S.players[S.me] || {}, kNext = pre ? 0 : pingIdx(n) + 1;
   const pwHtml = mine.map(k => {
     const left = pwLeft(k);
-    const armed = (k === 'ghost' && meRec.gr === r.round && meRec.gk === kNext) || (k === 'decoy' && meRec.dr === r.round && meRec.dk === kNext) || (k === 'decoy' && S.picking) || (k === 'sniff' && S.sniffUntil > n)
-      || (k === 'smoke' && meRec.sr === r.round && meRec.sk === kNext) || (k === 'double' && meRec.wr === r.round && meRec.wk === kNext) || (k === 'scout' && S.scoutUntil > n);
-    const locked = n < t.start || (['radar', 'sniff', 'blackout', 'quick'].includes(k) && pre);
+    const armed = (k === 'ghost' && meRec.gr === r.round && meRec.gk === kNext) || (k === 'decoy' && meRec.dr === r.round && meRec.dk === kNext) || (k === 'decoy' && S.picking) || (k === 'sniff' && S.sniffUntil > rn)
+      || (k === 'smoke' && meRec.sr === r.round && meRec.sk === kNext) || (k === 'double' && meRec.wr === r.round && meRec.wk === kNext) || (k === 'scout' && S.scoutUntil > rn);
+    const locked = n < t.start || isPaused() || (['radar', 'sniff', 'blackout', 'quick'].includes(k) && pre);
     return `<button class="pwb ${POWERS[k].side}${armed ? ' armed' : ''}" data-pw="${k}" ${left <= 0 || locked || armed ? 'disabled' : ''}><span class="pi">${ico(POW_IC[k])}</span><span class="pt"><b>${POWERS[k].name}</b><span>${armed ? 'Active' : left > 0 ? left + ' left' : 'Used'}</span></span></button>`;
   }).join('');
   const pwEl = $('#g-powers'); pwEl.hidden = !mine.length;
@@ -1445,17 +1525,18 @@ function drawGame() {
   const holdI = Object.keys(S.hold)[0];
   if (S.locErr) { alert = S.locErr; cls = 'info'; }
   else if (S.picking) { alert = 'Tap the map where you want your decoy ping to show.'; cls = 'info'; }
-  else if (holdI != null) { alert = `Capturing checkpoint ${+holdI + 1}\u2026 stay here ${Math.max(0, Math.ceil((CP_HOLD - (n - S.hold[holdI])) / 1000))} s`; cls = 'info'; }
-  else if (S.scoutUntil > n) { alert = `Scout: ${isAsn() ? 'your hunter is' : 'hunters are'} on your map for ${Math.ceil((S.scoutUntil - n) / 1000)} s.`; cls = 'info'; }
-  else if (S.sniffUntil > n) {
+  else if (holdI != null) { alert = `Capturing checkpoint ${+holdI + 1}\u2026 stay here ${Math.max(0, Math.ceil((CP_HOLD - (rn - S.hold[holdI])) / 1000))} s`; cls = 'info'; }
+  else if (S.scoutUntil > rn) { alert = `Scout: ${isAsn() ? 'your hunter is' : 'hunters are'} on your map for ${Math.ceil((S.scoutUntil - rn) / 1000)} s.`; cls = 'info'; }
+  else if (S.sniffUntil > rn) {
     const rs = (isAsn() ? [targetOf(S.me)] : initialRunners()).filter(id => id && !S.caught[id]).map(id => S.players[id]).filter(p => p?.loc && fresh(p) && S.loc);
     const d = rs.length ? Math.min(...rs.map(p => dist([S.loc.lat, S.loc.lng], [p.loc.lat, p.loc.lng]))) : null;
-    alert = d == null ? `Sniff: can\u2019t pick up ${isAsn() ? 'your target' : 'any runners'} right now.` : `Sniff: ${isAsn() ? 'your target' : 'nearest runner'} is about ${d < 100 ? Math.max(10, Math.round(d / 10) * 10) : Math.round(d / 25) * 25} m away.`;
+    alert = d == null ? `Sniff: can\u2019t pick up ${isAsn() ? 'your target' : 'any runners'} right now.` : `Sniff: ${isAsn() ? 'your target' : 'nearest runner'} is about ${mLabel(d < 100 ? Math.max(10, Math.round(d / 10) * 10) : Math.round(d / 25) * 25)} away.`;
     cls = 'info';
   }
-  if (!alert && S.loc && my !== 'x' && outside([S.loc.lat, S.loc.lng])) {
+  if (!alert && isPaused()) { alert = null; }
+  else if (!alert && S.loc && my !== 'x' && outside([S.loc.lat, S.loc.lng])) {
     alert = isAsn() ? 'You\u2019re outside the zone. Your hunter can see you live. Get back in!' : my === 'r' ? 'You\u2019re outside the zone. Hunters can see you live. Get back in!' : 'You\u2019re outside the zone. Head back in.';
-    if (n - S.outBeep > 12000) { S.outBeep = n; sfx('warn'); if (n - (S.outSaid || 0) > 25000) { S.outSaid = n; say('You are outside the zone.'); } }
+    if (rn - S.outBeep > 12000) { S.outBeep = rn; sfx('warn'); if (rn - (S.outSaid || 0) > 25000) { S.outSaid = rn; say('You are outside the zone.'); } }
   } else if (!alert && pre) {
     alert = isAsn() ? (my === 'r' ? `Head start: spread out. Your target is ${nameOf(targetOf(S.me))}, and someone has you as theirs.` : null) : my === 'h' ? 'Stay where you are and let the runners get away.' : my === 'r' ? 'Run! Get away from the hunters and find a hiding spot.' : null; cls = 'info';
   }
@@ -1463,23 +1544,46 @@ function drawGame() {
 
   const btn = $('#g-catch');
   btn.hidden = my === 'x';
+  btn.disabled = isPaused();
   btn.className = 'btn big ' + (my === 'h' ? 'hunt' : 'run');
   btn.textContent = isAsn() ? 'Report a catch' : my === 'h' ? 'I caught someone' : 'I got caught';
   if (isAsn()) btn.className = 'btn big hunt';
 
   $('#g-end').hidden = !isHost();
+  $('#g-pause').hidden = !isHost() || !!r.paused || isPaused() || n < t.start;
   const list = gamePlayers().sort((a, b) => roleOf(a.id).localeCompare(roleOf(b.id)) || (squadOf(a.id) ?? 9) - (squadOf(b.id) ?? 9));
   const html = list.map(p => {
     const role = roleOf(p.id), c = S.caught[p.id];
     let st;
-    if (isAsn()) st = c ? `Out at ${fmt(c.at - t.hunt)}` : `Still in \u00b7 ${asnCatches(p.id)} catch${asnCatches(p.id) === 1 ? '' : 'es'}`;
-    else if (c) st = `Caught by ${esc(nameOf(c.by))} at ${fmt(c.at - t.hunt)}`;
-    else if (role === 'r') st = (M.squads ? esc(sqName(squadOf(p.id))) + ' \u00b7 ' : '') + (p.pr === r.round && p.pt ? `Last ping ${ago(n - p.pt)}` : 'Not pinged yet');
+    if (isAsn()) st = c ? `Out at ${fmt(gt(c.at) - t.hunt)}` : `Still in \u00b7 ${asnCatches(p.id)} catch${asnCatches(p.id) === 1 ? '' : 'es'}`;
+    else if (c) st = `Caught by ${esc(nameOf(c.by))} at ${fmt(gt(c.at) - t.hunt)}`;
+    else if (role === 'r') st = (M.squads ? esc(sqName(squadOf(p.id))) + ' \u00b7 ' : '') + (p.pr === r.round && p.pt ? `Last ping ${ago(rn - p.pt)}` : 'Not pinged yet');
     else st = `${((S.players[p.id]?.claims) || []).filter(x => x.round === r.round).length} catches`;
     if (!fresh(p)) st += ' \u00b7 <span class="bad">offline</span>';
     return playerRow(p, `<span>${st}</span>`);
   }).join('');
   if ($('#g-players')._h !== html) { $('#g-players').innerHTML = html; $('#g-players')._h = html; }
+}
+function drawPause() {
+  const r = S.room, el = $('#pause'), n = now();
+  const cd = !r.paused && r.resumeAt && n < r.resumeAt ? r.resumeAt - n : 0;
+  const key = r.paused ? 'p' + r.paused.at : cd ? 'r' + r.resumeAt : '';
+  if (S.pauseKey !== key) {   // announce once per change
+    const was = S.pauseKey; S.pauseKey = key;
+    if (r.paused && was !== undefined) { toast(isHost() ? 'Hunt paused for everyone' : 'The host paused the hunt'); sfx('warn'); say('The hunt is paused.'); }
+  }
+  el.hidden = !r.paused && !cd;
+  if (el.hidden) return;
+  $('#pz-t').textContent = r.paused ? 'Paused' : String(Math.ceil(cd / 1000));
+  $('#pz-t').classList.toggle('num', !r.paused);
+  $('#pz-s').textContent = r.paused ? (isHost() ? 'Timers, pings and the zone are frozen. Catches and powers wait until you resume.' : 'The host paused the hunt. Timers, pings and the zone are frozen until it resumes.') : 'Resuming. Get ready.';
+  $('#pz-go').hidden = !r.paused || !isHost();
+  $('#pz-for').textContent = r.paused ? 'Paused for ' + fmt(n - r.paused.at) : '';
+  if (cd) {
+    const c = String(Math.ceil(cd / 1000));
+    if (S.pzSaid !== r.resumeAt + c) { S.pzSaid = r.resumeAt + c; sfx('count'); if (c === '3') say('Resuming in 3'); }
+    setTimeout(render, 150);
+  }
 }
 function squadStandings() {
   const out = [];
@@ -1492,6 +1596,126 @@ function squadStandings() {
   }
   return out.sort((a, b) => b.left - a.left || b.last - a.last);
 }
+/* end-of-game awards, worked out from catches, checkpoints and everyone's GPS tracks */
+let awMemo = { key: '', v: [] };
+function awards() {
+  const r = S.room, o = outcome(), t = T(); if (!r || !o) return [];
+  const trs = Object.values(S.tracks).filter(x => x.round === r.round);
+  const key = r.round + '|' + Object.keys(S.caught).length + '|' + trs.reduce((a, x) => a + x.p.length, 0) + '|' + Object.keys(S.cpd).length + '|' + unitsFt();
+  if (awMemo.key === key) return awMemo.v;
+  const out = [], M = mode(), asn = !!M.assassin, roles = r.roles || {};
+  const endG = gt(o.at), huntS = (t.hunt - r.startAt) / 1000, endS = (endG - r.startAt) / 1000;
+  const catchesBy = {}; for (const [tid, c] of Object.entries(S.caught)) if (c.by && c.by !== tid) catchesBy[c.by] = (catchesBy[c.by] || 0) + 1;
+  const runners = asn ? (r.ring || []) : initialRunners();
+  // longest survivor
+  const surv = id => Math.max(0, (S.caught[id] ? gt(S.caught[id].at) : endG) - t.hunt);
+  const free = runners.filter(id => !S.caught[id]);
+  if (free.length && !asn) out.push({ ic: 'i-clock', t: free.length === 1 ? 'Never caught' : `Never caught (${free.length})`, who: free[0], names: free.map(nameOf), txt: 'made it to the end' });
+  else if (runners.length) { const id = runners.reduce((a, b) => surv(b) > surv(a) ? b : a); out.push({ ic: 'i-clock', t: 'Longest survivor', who: id, txt: `lasted ${fmt(surv(id))}` }); }
+  // most catches
+  const top = Object.entries(catchesBy).sort((a, b) => b[1] - a[1])[0];
+  if (top) out.push({ ic: 'i-target', t: asn ? 'Top assassin' : 'Top hunter', who: top[0], txt: `${top[1]} catch${top[1] === 1 ? '' : 'es'}` });
+  // checkpoints
+  if (M.cps) { const by = {}; for (const c of Object.values(S.cpd)) by[c.by] = (by[c.by] || 0) + 1; const b = Object.entries(by).sort((a, b) => b[1] - a[1])[0]; if (b) out.push({ ic: 'i-flag', t: 'Checkpoint hero', who: b[0], txt: `${b[1]} checkpoint${b[1] === 1 ? '' : 's'}` }); }
+  // closest call: a runner a hunter got nearest to, who still got away for at least 20 s
+  if (!asn) {
+    let best = null;
+    for (const rid_ of runners) {
+      const tr = trackOf(rid_); if (!tr) continue;
+      const cS = S.caught[rid_] ? (gt(S.caught[rid_].at) - r.startAt) / 1000 - 20 : endS;
+      for (const [hid, role] of Object.entries(roles)) {
+        if (hid === rid_) continue;
+        const ht = trackOf(hid); if (!ht) continue;
+        const from = role === 'h' ? huntS : (S.caught[hid] && M.convert ? (gt(S.caught[hid].at) - r.startAt) / 1000 : Infinity);
+        const lastH = ht.p[ht.p.length - 1][0] + 20, lastR = tr.p[tr.p.length - 1][0] + 20;
+        for (let sec = Math.max(huntS, from); sec < Math.min(cS, lastH, lastR); sec += 5) {
+          const a = posAt(tr, sec * 1000), b = posAt(ht, sec * 1000); if (!a || !b) continue;
+          const d = dist(a, b); if (!best || d < best.d) best = { d, who: rid_ };
+        }
+      }
+    }
+    if (best && best.d < 75) out.push({ ic: 'i-spark', t: 'Closest call', who: best.who, txt: `a hunter got within ${mLabel(Math.max(5, Math.round(best.d / 5) * 5))} and they got away` });
+  }
+  // fastest catch
+  const first = Object.entries(S.caught).filter(([tid, c]) => c.by && c.by !== tid).sort((a, b) => a[1].at - b[1].at)[0];
+  if (first) out.push({ ic: 'i-bolt', t: 'Fastest catch', who: first[1].by, txt: `got ${nameOf(first[0])} ${fmt(Math.max(0, gt(first[1].at) - t.hunt))} in` });
+  // marathon
+  const far = trs.map(x => [x.id, trackDist(x)]).sort((a, b) => b[1] - a[1])[0];
+  if (far && far[1] >= 150) out.push({ ic: 'i-loc', t: 'Marathon', who: far[0], txt: `covered ${mLabel(far[1])}` });
+  const v = out.slice(0, 4);
+  awMemo = { key, v };
+  return v;
+}
+function drawAwards() {
+  const list = awards();
+  const html = list.map(a => `<div class="aw"><span class="awi">${ico(a.ic)}</span><small>${esc(a.t)}</small><b><span class="av sm ${S.room.roles?.[a.who] || 'r'}">${avt(a.who)}</span>${esc(a.names ? a.names.slice(0, 3).join(', ') + (a.names.length > 3 ? '\u2026' : '') : nameOf(a.who))}</b><span>${esc(a.txt)}</span></div>`).join('');
+  const el = $('#o-awards'); el.hidden = !list.length;
+  if (el._h !== html) { el.innerHTML = html; el._h = html; }
+}
+/* a picture of the result to send to the group chat */
+async function resultImage() {
+  const W = 1080, H = 1350, c = document.createElement('canvas'); c.width = W; c.height = H;
+  const g = c.getContext('2d'), F = (w, px) => `${w} ${px}px Archivo, system-ui, sans-serif`;
+  try { await document.fonts.load(F(900, 80)); await document.fonts.load(F(600, 30)); } catch {}
+  const rr = (x, y, w, h, rad) => { g.beginPath(); g.roundRect ? g.roundRect(x, y, w, h, rad) : g.rect(x, y, w, h); };
+  const wrap = (txt, x, y, maxW, lh, maxLines = 3) => {
+    const words = String(txt).split(' '); let line = '', n = 0;
+    for (const w of words) { const test = line ? line + ' ' + w : w; if (g.measureText(test).width > maxW && line) { g.fillText(line, x, y); y += lh; line = w; if (++n >= maxLines - 1) { } } else line = test; }
+    if (line) { g.fillText(line, x, y); y += lh; } return y;
+  };
+  g.fillStyle = '#0f1113'; g.fillRect(0, 0, W, H);
+  g.strokeStyle = '#1b1f24'; g.lineWidth = 2;
+  for (let x = 0; x < W; x += 90) { g.beginPath(); g.moveTo(x, 0); g.lineTo(x, H); g.stroke(); }
+  for (let y = 0; y < H; y += 90) { g.beginPath(); g.moveTo(0, y); g.lineTo(W, y); g.stroke(); }
+  // header
+  g.strokeStyle = '#ffd400'; g.lineWidth = 9; g.beginPath(); g.arc(96, 104, 30, 0, Math.PI * 2); g.stroke();
+  g.fillStyle = '#2fc4ff'; g.beginPath(); g.arc(96, 104, 11, 0, Math.PI * 2); g.fill();
+  g.fillStyle = '#ff4f2b'; g.beginPath(); g.arc(119, 83, 9, 0, Math.PI * 2); g.fill();
+  g.fillStyle = '#f4f2ec'; g.font = F(900, 40); g.letterSpacing = '8px'; g.fillText('PROWL', 150, 119); g.letterSpacing = '0px';
+  const s0 = S.room.settings, when = new Date(S.room.overAt || now());
+  g.fillStyle = '#9ba3ad'; g.font = F(600, 28); g.textAlign = 'right';
+  g.fillText(`${(MODES[s0.mode] || MODES.pack).name} \u00b7 ${when.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`, W - 72, 116); g.textAlign = 'left';
+  // headline
+  g.fillStyle = '#ffd400'; g.font = F(900, 92);
+  let y = wrap($('#o-title').textContent, 72, 290, W - 144, 100, 2);
+  g.fillStyle = '#c9ced4'; g.font = F(500, 36);
+  y = wrap($('#o-sub').textContent, 72, y + 10, W - 144, 48, 3);
+  // awards
+  const list = awards(); y += 30;
+  const cw = (W - 144 - 30) / 2, ch = 210;
+  list.forEach((a, i) => {
+    const x = 72 + (i % 2) * (cw + 30), yy = y + Math.floor(i / 2) * (ch + 30);
+    g.fillStyle = '#1f2328'; rr(x, yy, cw, ch, 30); g.fill();
+    g.fillStyle = '#ffd400'; g.font = F(800, 26); g.letterSpacing = '3px'; g.fillText(a.t.toUpperCase(), x + 30, yy + 56); g.letterSpacing = '0px';
+    const p = S.players[a.who]; g.fillStyle = '#f4f2ec'; g.font = F(900, 46);
+    const nm = (p?.em ? p.em + ' ' : '') + (a.names ? a.names.slice(0, 2).join(', ') + (a.names.length > 2 ? '\u2026' : '') : nameOf(a.who));
+    let show = nm; while (g.measureText(show).width > cw - 60 && show.length > 3) show = show.slice(0, -2) + '\u2026';
+    g.fillText(show, x + 30, yy + 116);
+    g.fillStyle = '#9ba3ad'; g.font = F(500, 28); wrap(a.txt, x + 30, yy + 160, cw - 60, 36, 2);
+  });
+  y += Math.ceil(list.length / 2) * (ch + 30) + 20;
+  // players
+  const rows = [...document.querySelectorAll('#o-list li')].slice(0, Math.max(0, Math.floor((H - 130 - y) / 74)));
+  for (const li of rows) {
+    const av = li.querySelector('.av'), role = av.classList.contains('h') ? 'h' : av.classList.contains('x') ? 'x' : 'r';
+    g.fillStyle = role === 'h' ? '#ff4f2b' : role === 'x' ? '#555b63' : (getComputedStyle(av).backgroundColor || '#2fc4ff');
+    g.beginPath(); g.arc(102, y + 28, 28, 0, Math.PI * 2); g.fill();
+    g.fillStyle = role === 'r' ? '#121212' : '#fff'; g.font = av.querySelector('.em') ? '30px system-ui' : F(900, 22); g.textAlign = 'center'; g.fillText(av.textContent, 102, y + 37); g.textAlign = 'left';
+    g.fillStyle = '#f4f2ec'; g.font = F(800, 32); g.fillText(li.querySelector('b').textContent, 150, y + 24);
+    g.fillStyle = '#9ba3ad'; g.font = F(500, 26); let st = li.querySelector('.pinfo span')?.textContent || '';
+    while (g.measureText(st).width > W - 222 && st.length > 3) st = st.slice(0, -2) + '\u2026';
+    g.fillText(st, 150, y + 58); y += 74;
+  }
+  g.fillStyle = '#6f7780'; g.font = F(600, 28); g.textAlign = 'center'; g.fillText('Real-world hide and seek \u00b7 Prowl', W / 2, H - 60);
+  return new Promise(res => c.toBlob(res, 'image/png'));
+}
+async function shareResult() {
+  const blob = await resultImage(); if (!blob) return toast('Couldn\u2019t make the picture');
+  const file = new File([blob], 'prowl-result.png', { type: 'image/png' });
+  if (navigator.canShare?.({ files: [file] })) { try { await navigator.share({ files: [file], title: 'Prowl result' }); return; } catch (e) { if (e.name === 'AbortError') return; } }
+  const url = window.URL.createObjectURL(blob);
+  modal({ title: 'Your result', body: `<img class="shareimg" src="${url}" alt="Picture of the game result"><p class="mut">Press and hold the picture to save or send it.</p><a class="btn" download="prowl-result.png" href="${url}">Download picture</a>`, actions: [{ label: 'Done', cls: 'btn primary' }] });
+}
 function drawOver() {
   const r = S.room, o = outcome(), t = T();
   if (S.overSfx !== r.round && o.winner && o.winner !== 'none' && now() - (o.at || 0) < 20000) {   // a win or lose sound, once
@@ -1501,26 +1725,27 @@ function drawOver() {
   }
   const runners = initialRunners(), safe = runners.filter(id => !S.caught[id]);
   $('#o-title').textContent = o.winner === 'h' ? 'The hunters win' : o.winner === 'r' ? 'The runners win' : 'Hunt ended';
-  $('#o-sub').textContent = o.winner === 'h' ? `Every runner was caught, ${fmt(o.at - t.hunt)} into the hunt.`
+  $('#o-sub').textContent = o.winner === 'h' ? `Every runner was caught, ${fmt(gt(o.at) - t.hunt)} into the hunt.`
     : o.winner === 'r' ? `${safe.length} runner${safe.length === 1 ? '' : 's'} made it to the end.` : 'The host ended the hunt early.';
   if (isAsn() && o.winner !== 'none') {
     const w = asnWinners(), alive = r.ring.filter(id => !S.caught[id]);
+    drawAwards();
     $('#o-title').textContent = w.length === 1 ? `${nameOf(w[0])} wins` : w.length ? 'Tie: ' + w.map(nameOf).join(' and ') : 'Nobody wins';
-    $('#o-sub').textContent = alive.length <= 1 ? `Last one standing, ${fmt(o.at - t.hunt)} into the hunt, with ${asnCatches(w[0])} catch${asnCatches(w[0]) === 1 ? '' : 'es'}.`
+    $('#o-sub').textContent = alive.length <= 1 ? `Last one standing, ${fmt(gt(o.at) - t.hunt)} into the hunt, with ${asnCatches(w[0])} catch${asnCatches(w[0]) === 1 ? '' : 'es'}.`
       : `Time\u2019s up with ${alive.length} still in. Most catches among them wins.`;
-    const rows = r.ring.map(id => { const c = S.caught[id], k = asnCatches(id); return { id, sort: (c ? c.at : 9e15) + k, st: `${w.includes(id) ? 'Winner' : c ? `Out at ${fmt(c.at - t.hunt)}, caught by ${esc(nameOf(c.by))}` : 'Survived'} \u00b7 ${k} catch${k === 1 ? '' : 'es'}` }; })
+    const rows = r.ring.map(id => { const c = S.caught[id], k = asnCatches(id); return { id, sort: (c ? c.at : 9e15) + k, st: `${w.includes(id) ? 'Winner' : c ? `Out at ${fmt(gt(c.at) - t.hunt)}, caught by ${esc(nameOf(c.by))}` : 'Survived'} \u00b7 ${k} catch${k === 1 ? '' : 'es'}` }; })
       .sort((a, b) => b.sort - a.sort);
-    const html = rows.map(x => `<li><div class="av ${w.includes(x.id) ? 'h' : 'r'}">${esc(initials(nameOf(x.id)))}</div><div class="pinfo"><b>${esc(nameOf(x.id))}</b><span>${x.st}</span></div></li>`).join('');
+    const html = rows.map(x => `<li><div class="av ${w.includes(x.id) ? 'h' : 'r'}">${avt(x.id)}</div><div class="pinfo"><b>${esc(nameOf(x.id))}</b><span>${x.st}</span></div></li>`).join('');
     if ($('#o-list')._h !== html) { $('#o-list').innerHTML = html; $('#o-list')._h = html; }
     const hostRec = S.players[r.host];
-    $('#o-again').hidden = !isHost(); $('#o-wait').hidden = isHost();
+    $('#o-again').hidden = !isHost(); $('#o-rematch').hidden = !isHost(); $('#o-wait').hidden = isHost();
     $('#o-takeover').hidden = isHost() || (hostRec && fresh(hostRec) && !hostRec.left);
     return;
   }
   if (mode().cps && o.winner !== 'none') {
     const total = (r.settings.cps || []).length, got = Object.keys(S.cpd).length;
     $('#o-title').textContent = o.winner === 'r' ? 'The runners win' : 'The hunters win';
-    $('#o-sub').textContent = o.winner === 'r' ? `All ${total} checkpoints captured, ${fmt(o.at - t.hunt)} into the hunt.`
+    $('#o-sub').textContent = o.winner === 'r' ? `All ${total} checkpoints captured, ${fmt(gt(o.at) - t.hunt)} into the hunt.`
       : o.timeUp ? `Time ran out with ${got} of ${total} checkpoints captured.` : `Every runner was caught. ${got} of ${total} checkpoints captured.`;
   }
   if (mode().squads && o.winner !== 'none') {
@@ -1533,6 +1758,7 @@ function drawOver() {
       } else $('#o-sub').textContent += ` ${sqName(top.n)} held out the longest.`;
     }
   }
+  drawAwards();
   const byCatches = {};
   for (const [id, c] of Object.entries(S.caught)) if (c.by && c.by !== id) byCatches[c.by] = (byCatches[c.by] || 0) + 1;
   const rows = runners.map(id => {
@@ -1540,13 +1766,13 @@ function drawOver() {
     const sq = mode().squads ? sqName(squadOf(id)) + ' \u00b7 ' : '';
     const ncp = mode().cps ? Object.values(S.cpd).filter(x => x.by === id).length : 0;
     const cpx = mode().cps ? ` \u00b7 ${ncp} checkpoint${ncp === 1 ? '' : 's'}` : '';
-    return { p, sort: c ? c.at : 9e15, st: c ? `${sq}Runner${cpx} \u00b7 lasted ${fmt(c.at - t.hunt)}${c.by && c.by !== id ? ', caught by ' + esc(nameOf(c.by)) : ''}` : `${sq}Runner${cpx} \u00b7 never caught` };
+    return { p, sort: c ? c.at : 9e15, st: c ? `${sq}Runner${cpx} \u00b7 lasted ${fmt(gt(c.at) - t.hunt)}${c.by && c.by !== id ? ', caught by ' + esc(nameOf(c.by)) : ''}` : `${sq}Runner${cpx} \u00b7 never caught` };
   }).sort((a, b) => b.sort - a.sort);
   const hs = Object.keys(r.roles || {}).filter(id => r.roles[id] === 'h').map(id => ({ p: S.players[id] || { id, name: 'Player' }, st: `Hunter \u00b7 ${byCatches[id] || 0} catch${byCatches[id] === 1 ? '' : 'es'}` }));
-  const html = [...rows, ...hs].map(x => `<li><div class="av ${r.roles[x.p.id]}${r.roles[x.p.id] === 'r' ? tcls(x.p.id) : ''}">${esc(initials(x.p.name))}</div><div class="pinfo"><b>${esc(x.p.name)}</b><span>${x.st}</span></div></li>`).join('');
+  const html = [...rows, ...hs].map(x => `<li><div class="av ${r.roles[x.p.id]}${r.roles[x.p.id] === 'r' ? tcls(x.p.id) : ''}">${avt(x.p.id, x.p.name)}</div><div class="pinfo"><b>${esc(x.p.name)}</b><span>${x.st}</span></div></li>`).join('');
   if ($('#o-list')._h !== html) { $('#o-list').innerHTML = html; $('#o-list')._h = html; }
   const hostRec = S.players[r.host];
-  $('#o-again').hidden = !isHost(); $('#o-wait').hidden = isHost();
+  $('#o-again').hidden = !isHost(); $('#o-rematch').hidden = !isHost(); $('#o-wait').hidden = isHost();
   $('#o-takeover').hidden = isHost() || (hostRec && fresh(hostRec) && !hostRec.left);
 }
 
@@ -1560,10 +1786,11 @@ function tick() {
   const r = S.room;
   if (r && r.phase === 'over' && S.trackRound === r.round && S.trFinal !== r.round) { S.trFinal = r.round; pubTrack(); }
   if (r && r.phase === 'live') {
-    const t = T(), o = outcome();
-    if (n >= t.start && !o) recordTrack(n);
+    const n = clock(), t = T(), o = outcome(), paused = isPaused();
+    if (n >= t.start && !o && !paused) recordTrack(n);
     else if (o && S.trFinal !== r.round && S.trackRound === r.round) { S.trFinal = r.round; pubTrack(); }
     if (o) { if (isHost() && r.phase !== 'over') pubState({ phase: 'over', winner: o.winner, overAt: o.at }); }
+    else if (paused) S.hold = {};
     else if (n >= t.hunt) {
       const k = pingIdx(n), key = r.round + ':' + k;
       if (S.lastPing !== key) { const first = S.lastPing == null; S.lastPing = key; doPing(k, first); }
@@ -1574,13 +1801,13 @@ function tick() {
         if (n - t.fs < 15000) { toast('Final frenzy! Pings every 30 seconds.', 'h'); sfx('alarm'); say('Final frenzy! Pings every 30 seconds, and the zone is at its smallest.'); }
       }
     }
-    if (mode().cps && n >= t.hunt && !o && roleOf(S.me) === 'r' && S.loc) {   // hold a checkpoint to capture it
+    if (mode().cps && n >= t.hunt && !o && !paused && roleOf(S.me) === 'r' && S.loc) {   // hold a checkpoint to capture it
       (r.settings.cps || []).forEach((c, i) => {
         if (S.cpd[i]) { delete S.hold[i]; return; }
         const inside = dist([S.loc.lat, S.loc.lng], c) <= CP_R + Math.min(20, (S.loc.acc || 10) / 2);
         if (!inside) { delete S.hold[i]; return; }
-        S.hold[i] ||= n;
-        if (n - S.hold[i] >= CP_HOLD) {
+        S.hold[i] ||= now();
+        if (now() - S.hold[i] >= CP_HOLD) {
           delete S.hold[i];
           const ev = { k: 'cp', eid: rid(10), i, by: S.me, at: n, round: r.round };
           const mine = (S.players[S.me]?.cps || []).filter(x => x.round === r.round);
@@ -1588,7 +1815,7 @@ function tick() {
         }
       });
     }
-    if (S.picking && n > S.picking.until) S.picking = null;
+    if (S.picking && now() > S.picking.until) S.picking = null;
   }
   render();
 }
@@ -1715,7 +1942,7 @@ function setRole(id) {
   const roles = { ...S.room.roles }; roles[id] = roleOf(id) === 'h' ? 'r' : 'h';
   pubState({ roles });
 }
-function startHunt() {
+function startHunt(opt = {}) {
   const err = $('#l-err'); err.dataset.sticky = '1';
   const fail = m => { err.hidden = false; err.textContent = m; setTimeout(() => { err.dataset.sticky = ''; }, 5000); };
   const ps = lobbyPlayers().filter(p => p.id === S.me || now() - p.t < 60000);
@@ -1753,25 +1980,26 @@ function startHunt() {
     if (bad >= 0) return fail(`Checkpoint ${bad + 1} is outside the zone. Move it or make the zone bigger.`);
   }
   err.hidden = true; err.dataset.sticky = '';
-  const go = () => pubState({ phase: 'live', roles, squad, ring, caught: {}, cpd: {}, startAt: now() + COUNTDOWN, settings: { ...S.room.settings, center: c } });
-  const notReady = ps.filter(p => p.ready !== S.room.round && p.id !== S.me);   // tapping Start counts as the host being ready
+  const go = () => pubState({ phase: 'live', roles, squad, ring, caught: {}, cpd: {}, paused: null, resumeAt: null, pz: [], startAt: now() + COUNTDOWN, settings: { ...S.room.settings, center: c } });
+  const notReady = opt.rematch ? [] : ps.filter(p => p.ready !== S.room.round && p.id !== S.me);   // tapping Start counts as the host being ready
   const weak = ps.filter(p => !p.loc || p.loc.acc > 50);
   if (!notReady.length && !weak.length) return go();
   modal({
     title: weak.length ? 'Check before you start' : `${notReady.length} ${notReady.length === 1 ? 'player isn\u2019t' : 'players aren\u2019t'} ready`,
     body: (notReady.length ? `<p>${weak.length ? '<b>Not ready:</b> ' : ''}${notReady.map(p => esc(p.name)).join(', ')} ${notReady.length === 1 ? 'hasn\u2019t' : 'haven\u2019t'} tapped Ready yet.</p>` : '') +
-      (weak.length ? `<p><b>Weak GPS:</b> ${weak.map(p => `${esc(p.name)} (${p.loc ? '\u00b1' + p.loc.acc + ' m' : 'no location'})`).join(', ')}</p><p class="mut">Their pings may land in the wrong spot and catch range checks may fail. Stepping outside, away from tall buildings, usually fixes it within a minute.</p>` : ''),
+      (weak.length ? `<p><b>Weak GPS:</b> ${weak.map(p => `${esc(p.name)} (${p.loc ? '\u00b1' + mLabel(p.loc.acc) : 'no location'})`).join(', ')}</p><p class="mut">Their pings may land in the wrong spot and catch range checks may fail. Stepping outside, away from tall buildings, usually fixes it within a minute.</p>` : ''),
     actions: [{ label: 'Wait', cls: 'btn' }, { label: 'Start anyway', cls: 'btn primary', run: go }],
   });
 }
 function catchFlow() {
   const my = roleOf(S.me), r = S.room;
+  if (isPaused()) return toast('The hunt is paused. Catches wait until it resumes.');
   if (isAsn()) {
     if (my !== 'r') return;
     const tg = targetOf(S.me);
     return modal({
       title: 'Report a catch',
-      body: `<p>Only report it once the tag has actually happened.</p><div class="pick"><label><input type="radio" name="pk" value="got"><span class="av h">${esc(initials(nameOf(tg)))}</span>I caught my target, ${esc(nameOf(tg))}</label><label><input type="radio" name="pk" value="me"><span class="av x">!</span>I got caught</label></div>`,
+      body: `<p>Only report it once the tag has actually happened.</p><div class="pick"><label><input type="radio" name="pk" value="got"><span class="av h">${avt(tg)}</span>I caught my target, ${esc(nameOf(tg))}</label><label><input type="radio" name="pk" value="me"><span class="av x">!</span>I got caught</label></div>`,
       actions: [{ label: 'Cancel', cls: 'btn' }, { label: 'Confirm', cls: 'btn hunt', run: () => {
         const sel = document.querySelector('input[name=pk]:checked'); if (!sel) { toast('Pick one first'); return false; }
         if (sel.value === 'got') { if (!tg || !inRange(tg)) return false; reportCatch(tg, S.me); }
@@ -1784,7 +2012,7 @@ function catchFlow() {
     if (!targets.length) return toast('No runners left to catch');
     modal({
       title: 'Who did you catch?',
-      body: `<p>Only mark a catch once you\u2019ve actually tagged them.${S.room.settings.range ? ` You need to be within ${S.room.settings.range} m.` : ''}</p><div class="pick">${targets.map(id => { return `<label><input type="radio" name="pk" value="${esc(id)}"><span class="av r${tcls(id)}">${esc(initials(nameOf(id)))}</span>${esc(nameOf(id))}${mode().squads ? ' <small>' + esc(SQUADS[squadOf(id)]) + '</small>' : ''}</label>`; }).join('')}</div>`,
+      body: `<p>Only mark a catch once you\u2019ve actually tagged them.${S.room.settings.range ? ` You need to be within ${mLabel(S.room.settings.range)}.` : ''}</p><div class="pick">${targets.map(id => { return `<label><input type="radio" name="pk" value="${esc(id)}"><span class="av r${tcls(id)}">${avt(id)}</span>${esc(nameOf(id))}${mode().squads ? ' <small>' + esc(SQUADS[squadOf(id)]) + '</small>' : ''}</label>`; }).join('')}</div>`,
       actions: [{ label: 'Cancel', cls: 'btn' }, { label: 'Confirm catch', cls: 'btn hunt', run: () => {
         const sel = document.querySelector('input[name=pk]:checked'); if (!sel) { toast('Pick a runner first'); return false; }
         if (!inRange(sel.value)) return false;
@@ -1795,7 +2023,7 @@ function catchFlow() {
     const hs = gamePlayers().filter(p => roleOf(p.id) === 'h');
     modal({
       title: 'Got tagged?',
-      body: `<p>${mode().convert ? 'You\u2019ll switch sides and become a hunter.' : 'You\u2019ll be out for the rest of this hunt.'} Who got you?</p><div class="pick">${hs.map(p => `<label><input type="radio" name="pk" value="${esc(p.id)}"><span class="av h">${esc(initials(p.name))}</span>${esc(p.name)}</label>`).join('')}${S.room.settings.range ? '' : '<label><input type="radio" name="pk" value=""><span class="av x">?</span>Not sure</label>'}</div>`,
+      body: `<p>${mode().convert ? 'You\u2019ll switch sides and become a hunter.' : 'You\u2019ll be out for the rest of this hunt.'} Who got you?</p><div class="pick">${hs.map(p => `<label><input type="radio" name="pk" value="${esc(p.id)}"><span class="av h">${avt(p.id, p.name)}</span>${esc(p.name)}</label>`).join('')}${S.room.settings.range ? '' : '<label><input type="radio" name="pk" value=""><span class="av x">?</span>Not sure</label>'}</div>`,
       actions: [{ label: 'Cancel', cls: 'btn' }, { label: 'I\u2019m caught', cls: 'btn hunt', run: () => {
         const sel = document.querySelector('input[name=pk]:checked'); if (!sel) { toast('Pick who caught you'); return false; }
         if (sel.value && !inRange(sel.value)) return false;
@@ -1823,11 +2051,83 @@ async function copyLink() {
   try { await navigator.clipboard.writeText(url); toast('Invite link copied'); }
   catch { modal({ title: 'Invite link', body: `<p>Copy this and send it to your crew:</p><input readonly value="${esc(url)}" onfocus="this.select()">`, actions: [{ label: 'Done', cls: 'btn primary' }] }); }
 }
+/* host controls */
+function hostMenu(id) {
+  if (!isHost() || id === S.me) return;
+  const name = esc(nameOf(id)), live = S.room.phase !== 'lobby';
+  modal({
+    title: nameOf(id),
+    body: `<p><b>Make host</b> hands ${name} the controls: settings, start, pause and these options.</p><p><b>Remove</b> sends ${name} back to the home screen and stops them rejoining this hunt${live ? '. If they were a runner, they no longer count' : ''}.</p>`,
+    actions: [{ label: 'Cancel', cls: 'btn' }, { label: 'Make host', cls: 'btn', run: () => { pubState({ host: id }); toast(`${nameOf(id)} is the host now`); } }, { label: 'Remove', cls: 'btn hunt', run: () => removePlayer(id) }],
+  });
+}
+function removePlayer(id) {
+  const r = S.room, roles = { ...(r.roles || {}) }; delete roles[id];
+  const patch = { kicked: { ...(r.kicked || {}), [id]: now() }, roles };
+  if (r.ring) patch.ring = r.ring.filter(x => x !== id);
+  if (r.squad) { const q = { ...r.squad }; delete q[id]; patch.squad = q; }
+  if (r.allow) patch.allow = r.allow.filter(x => x !== id);
+  pubState(patch); toast(`${nameOf(id)} was removed`);
+}
+function toggleLock() {
+  const r = S.room; if (!isHost()) return;
+  if (r.locked) { pubState({ locked: false, allow: null }); return toast('Lobby unlocked. Anyone with the code can join.'); }
+  const ids = new Set([S.me, ...Object.keys(r.roles || {}), ...Object.values(S.players).filter(p => !p.left && !r.kicked?.[p.id]).map(p => p.id)]);
+  pubState({ locked: true, allow: [...ids] }); toast('Lobby locked. Nobody new can join.');
+}
+/* quick rematch: same rules, straight into the countdown */
+function rematchPlayers() { return lobbyPlayers().filter(p => p.id === S.me || now() - p.t < 60000); }
+function lastSurvivor() {
+  const rs = initialRunners(); if (!rs.length) return null;
+  const score = id => S.caught[id] ? gt(S.caught[id].at) : Infinity, best = Math.max(...rs.map(score));
+  const top = rs.filter(id => score(id) === best && rematchPlayers().some(p => p.id === id));
+  return top.length ? top[Math.floor(Math.random() * top.length)] : null;
+}
+function openRematch() {
+  if (!isHost()) return;
+  const r = S.room, ps = rematchPlayers();
+  if (ps.length < 2) return toast('Nobody else is online for a rematch');
+  if (mode().assassin) return modal({ title: 'Rematch?', body: '<p>Same rules, new secret targets. The countdown starts right away.</p>', actions: [{ label: 'Cancel', cls: 'btn' }, { label: 'Start rematch', cls: 'btn primary', run: () => rematch('same') }] });
+  const nh = Math.max(1, Object.values(r.roles || {}).filter(x => x === 'h').length), surv = lastSurvivor();
+  const opt = (v, t, d, on) => `<label><input type="radio" name="rm" value="${v}"${on ? ' checked' : ''}><span class="pinfo"><b>${t}</b><span>${d}</span></span></label>`;
+  modal({
+    title: 'Rematch',
+    body: `<p>Same rules and zone. The countdown starts right away. Who hunts?</p><div class="pick">` +
+      (surv ? opt('surv', 'Last survivor hunts', `${esc(nameOf(surv))} lasted longest, so they hunt. Everyone else runs.`, true) : '') +
+      opt('same', 'Same sides', 'Everyone starts on the side they started on last time.', !surv) +
+      opt('rand', 'Random', `${nh} random hunter${nh === 1 ? '' : 's'}, like last time.`, false) + '</div>',
+    actions: [{ label: 'Cancel', cls: 'btn' }, { label: 'Start rematch', cls: 'btn primary', run: () => { const sel = document.querySelector('input[name=rm]:checked'); rematch(sel ? sel.value : 'same'); } }],
+  });
+}
+function rematch(how) {
+  const r = S.room, ps = rematchPlayers(), old = r.roles || {}, roles = {};
+  if (how === 'surv') { const s0 = lastSurvivor(); for (const p of ps) roles[p.id] = p.id === s0 ? 'h' : 'r'; }
+  else if (how === 'rand') {
+    const nh = Math.min(ps.length - 1, Math.max(1, Object.values(old).filter(x => x === 'h').length));
+    const ids = ps.map(p => p.id).sort(() => Math.random() - .5);
+    ids.forEach((id, i) => { roles[id] = i < nh ? 'h' : 'r'; });
+  } else for (const p of ps) roles[p.id] = old[p.id] || 'r';
+  pubState({ phase: 'lobby', round: rid(6), roles, caught: {}, cpd: {}, startAt: null, winner: null, overAt: null, paused: null, resumeAt: null, pz: [] });
+  startHunt({ rematch: true });
+}
+function pickEmoji() {
+  modal({
+    title: 'Pick your emoji',
+    body: `<p>It shows on your map pin and in the player list instead of your initials.</p><div class="emgrid">${EMOJI.map(e => `<button type="button" data-em="${e}" class="${S.emoji === e ? 'on' : ''}" aria-label="${e}">${e}</button>`).join('')}</div>`,
+    actions: [{ label: 'Use my initials', cls: 'btn', run: () => setEmoji('') }, { label: 'Done', cls: 'btn primary' }],
+  });
+  $('#m-body').onclick = e => { const b = e.target.closest('[data-em]'); if (b) { setEmoji(b.dataset.em); closeModal(); } };
+}
+function setEmoji(e) {
+  S.emoji = e; LS.set('prowl.emoji', e);
+  drawHome(); if (S.me && S.base) pubMe({}); render();
+}
 function takeOver() { pubState({ host: S.me }); toast('You\u2019re the host now'); }
 
 /* ---------- wiring ---------- */
 $('#h-name').value = S.name;
-$('#h-name').addEventListener('input', e => { S.name = e.target.value.trim().slice(0, 18); LS.set('prowl.name', S.name); });
+$('#h-name').addEventListener('input', e => { S.name = e.target.value.trim().slice(0, 18); LS.set('prowl.name', S.name); drawHome(); });
+$('#h-emoji').addEventListener('click', pickEmoji);
 function needName() {
   if (S.name) return false;
   const e = $('#h-err'); e.hidden = false; e.textContent = 'Add your name first so your crew knows who you are.'; $('#h-name').focus(); return true;
@@ -1851,13 +2151,12 @@ $('#l-copy').addEventListener('click', copyLink);
 $('#l-leave').addEventListener('click', () => modal({ title: 'Leave this hunt?', body: '<p>You can rejoin later with the same code.</p>', actions: [{ label: 'Stay', cls: 'btn' }, { label: 'Leave', cls: 'btn hunt', run: leave }] }));
 $('#o-leave').addEventListener('click', leave);
 $('#g-leave').addEventListener('click', () => modal({ title: 'Leave this hunt?', body: '<p>You can rejoin later with the same code.</p>', actions: [{ label: 'Stay', cls: 'btn' }, { label: 'Leave', cls: 'btn hunt', run: leave }] }));
+$('#g-pause').addEventListener('click', pauseHunt);
+$('#pz-go').addEventListener('click', resumeHunt);
 $('#g-end').addEventListener('click', () => modal({ title: 'End the hunt for everyone?', actions: [{ label: 'Keep going', cls: 'btn' }, { label: 'End it', cls: 'btn hunt', run: () => pubState({ phase: 'over', winner: 'none', overAt: now() }) }] }));
 $('#l-start').addEventListener('click', startHunt);
 $('#l-ready').addEventListener('click', () => { const on = S.players[S.me]?.ready === S.room.round; pubMe({ ready: on ? null : S.room.round }); render(); });
-$('#l-voice').addEventListener('click', () => setVoice(!voiceOn()));
-$('#g-voice').addEventListener('click', () => setVoice(!voiceOn()));
-for (const id of ['#l-sound', '#g-sound']) $(id).addEventListener('click', () => setSound(!soundOn()));
-for (const id of ['#l-sun', '#g-sun']) $(id).addEventListener('click', () => setSun(!sunOn()));
+for (const id of ['#l-opts', '#g-opts']) $(id).addEventListener('click', openOptions);
 $('#l-shuffle').addEventListener('click', () => {
   const ps = lobbyPlayers(); if (ps.length < 2) return toast('Invite at least one more player first');
   const pick = ps[Math.floor(Math.random() * ps.length)].id;
@@ -1866,6 +2165,8 @@ $('#l-shuffle').addEventListener('click', () => {
 });
 $('#l-centerme').addEventListener('click', () => { if (!S.loc) return toast('Waiting for your location'); setSetting('center', [+S.loc.lat.toFixed(6), +S.loc.lng.toFixed(6)]); });
 $('#l-players').addEventListener('click', e => {
+  const mb = e.target.closest('[data-menu]'); if (mb) return hostMenu(mb.dataset.menu);
+  if (e.target.closest('[data-emoji]')) return pickEmoji();
   const t = e.target.closest('[data-team]');
   if (t && !t.disabled) {
     const id = t.dataset.team, team = { n: (squadOf(id) + 1) % nsq(), at: now() };
@@ -1904,6 +2205,7 @@ $('#e-rl').addEventListener('click', () => map.setBearing(bearing() - 15));
 $('#e-rr').addEventListener('click', () => map.setBearing(bearing() + 15));
 $('#o-take').addEventListener('click', takeOver);
 $('#o-replay').addEventListener('click', openReplay);
+$('#o-share').addEventListener('click', shareResult);
 $('#o-stats').addEventListener('click', showStats);
 $('#l-stats').addEventListener('click', showStats);
 $('#l-presets').addEventListener('click', showPresets);
@@ -1911,8 +2213,11 @@ $('#rp-close').addEventListener('click', closeReplay);
 $('#rp-play').addEventListener('click', () => { const R = S.replay; if (!R) return; if (R.t >= R.len) R.t = 0; R.play = !R.play; R.last = performance.now(); if (R.play) requestAnimationFrame(rpLoop); render(); });
 $('#rp-speed').addEventListener('click', () => { const R = S.replay; if (!R) return; R.speed = R.speed >= 4 ? 1 : R.speed * 2; render(); });
 $('#rp-slider').addEventListener('input', e => { const R = S.replay; if (!R) return; R.t = +e.target.value / 1000 * R.len; R.play = false; render(); });
-$('#o-again').addEventListener('click', () => pubState({ phase: 'lobby', round: rid(6), caught: {}, startAt: null, winner: null, overAt: null }));
+$('#o-again').addEventListener('click', () => pubState({ phase: 'lobby', round: rid(6), caught: {}, startAt: null, winner: null, overAt: null, paused: null, resumeAt: null, pz: [] }));
 $('#g-catch').addEventListener('click', catchFlow);
+$('#g-players').addEventListener('click', e => { const mb = e.target.closest('[data-menu]'); if (mb) hostMenu(mb.dataset.menu); });
+$('#l-lock').addEventListener('click', toggleLock);
+$('#o-rematch').addEventListener('click', openRematch);
 $('#g-pocket').addEventListener('click', () => pocket(true));
 $('#g-powers').addEventListener('click', e => { const b = e.target.closest('[data-pw]'); if (b && !b.disabled) usePower(b.dataset.pw); });
 $('#l-cpedit').addEventListener('click', () => { if (!center()) return toast('Set the zone first'); openEditor('cps', S.room.settings.cps || []); });
@@ -1920,6 +2225,7 @@ $('#g-me').addEventListener('click', () => { if (S.loc) map.setView([S.loc.lat, 
 $('#g-zone').addEventListener('click', fitZone);
 $('#modal').addEventListener('click', e => { if (e.target.id === 'modal') closeModal(); });
 document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') applyText();   // the text size may have changed in Settings
   if (document.visibilityState === 'visible' && S.code) { pubMe({}); keepAwake(S.view === 'game'); render(); }
 });
 addEventListener('hashchange', boot);
@@ -1955,8 +2261,9 @@ if ('serviceWorker' in navigator && location.protocol === 'https:') {
   navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => r.update()).catch(() => {});
 }
 
+window.__prowlReady = true;   // the error screen stops watching for a failed start
 // launch screen: fade out once the app is running
 requestAnimationFrame(() => { const sp = $('#splash'); if (sp) { sp.classList.add('gone'); setTimeout(() => sp.remove(), 600); } });
 // test hook
-window.__prowl = S; window.__map = map; window.__T = T; window.__radius = radiusAt; window.__zone = n => zonePolyAt(n); window.__smooth = smoothFix; window.__calm = calmPhase; window.__outbox = outboxPending; window.__pubState = pubState;
+window.__prowl = S; window.__map = map; window.__T = T; window.__radius = radiusAt; window.__zone = n => zonePolyAt(n); window.__smooth = smoothFix; window.__calm = calmPhase; window.__outbox = outboxPending; window.__pubState = pubState; window.__clock = clock;
 }

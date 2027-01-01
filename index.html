@@ -28,12 +28,12 @@
 <link rel="icon" href="icon-192.png" sizes="192x192">
 <link rel="preload" href="fonts/archivo-latin.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="vendor/leaflet.css">
-<link rel="stylesheet" href="app.css?v=18">
+<link rel="stylesheet" href="app.css?v=19">
 </head>
 <body>
 <div id="splash" aria-hidden="true"><img src="icon-192.png" alt=""><b>PROWL</b></div>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
-  <symbol id="i-share" viewBox="0 0 24 24"><path d="M12 3v12M7 8l5-5 5 5M5 13v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></symbol><symbol id="i-lock" viewBox="0 0 24 24"><path d="M7 11V8a5 5 0 0110 0v3" fill="none" stroke="currentColor" stroke-width="2.2"/><rect x="5" y="11" width="14" height="10" rx="2"/></symbol><symbol id="i-share" viewBox="0 0 24 24"><path d="M12 3v12M7 8l5-5 5 5M5 13v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="3" fill="none" stroke="currentColor" stroke-width="2.2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2" fill="none" stroke="currentColor" stroke-width="2.2"/></symbol>
   <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2" fill="none" stroke="currentColor" stroke-width="2.2"/><path d="M12 2.5v3M12 18.5v3M21.5 12h-3M5.5 12h-3M18.7 5.3l-2.1 2.1M7.4 16.6l-2.1 2.1M18.7 18.7l-2.1-2.1M7.4 7.4L5.3 5.3" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></symbol>
@@ -92,7 +92,7 @@
 
     <form id="f-home" class="card" autocomplete="off">
       <label for="h-name">Your name</label>
-      <input id="h-name" maxlength="18" placeholder="What your crew calls you" autocomplete="nickname" enterkeyhint="done">
+      <div class="namerow"><button id="h-emoji" type="button" class="av r embtn" aria-label="Pick an emoji for your map pin">?</button><input id="h-name" maxlength="18" placeholder="What your crew calls you" autocomplete="nickname" enterkeyhint="done"></div>
       <button id="h-rejoin" class="btn primary" type="button" hidden>Rejoin your hunt</button>
       <button id="h-create" class="btn primary" type="button">Create a hunt</button>
       <div class="or"><span>or join with a code</span></div>
@@ -148,14 +148,13 @@
     <div id="l-sum" class="stats"></div>
     <p id="l-zhint" class="fine" hidden></p>
   </div>
-  <div class="sec"><h4>Players <span id="l-count" class="mut"></span></h4><span class="sec-act"><button id="l-even" class="link" hidden>Even squads</button><button id="l-shuffle" class="link">Random hunter</button></span></div>
+  <div class="sec"><h4>Players <span id="l-count" class="mut"></span></h4><span class="sec-act"><button id="l-even" class="link" hidden>Even squads</button><button id="l-shuffle" class="link">Random hunter</button><button id="l-lock" class="link" hidden>Lock</button></span></div>
+  <p id="l-locked" class="fine lockline" hidden><svg class="ico"><use href="#i-lock"/></svg> Lobby locked: nobody new can join with the code.</p>
   <ul id="l-players" class="plist"></ul>
   <p id="l-sqtip" class="fine" hidden>Squads: tap the colored squad button next to your name to switch squads.</p>
   <div id="l-loadrow" class="card pwrow" hidden><div class="grow"><small>YOUR POWERS</small><div id="l-pchips" class="pwchips"></div></div><button id="l-powers" class="link">Change</button></div>
   <div class="row wrap tools">
-    <button id="l-voice" class="btn sm">Voice: on</button>
-    <button id="l-sound" class="btn sm">Sounds: on</button>
-    <button id="l-sun" class="btn sm">Sunlight: off</button>
+    <button id="l-opts" class="btn sm"><svg class="ico"><use href="#i-gear"/></svg> Options</button>
     <button id="l-stats" class="btn sm">Leaderboard</button>
     <span class="net-line"><i class="dot"></i><span class="net">Connecting…</span></span>
   </div>
@@ -170,12 +169,12 @@
 <div id="netbar" class="netbar" hidden role="status" aria-live="polite"></div>
 <section id="settings" class="screen setp" hidden>
   <div class="shead"><button id="s-cancel" class="link" aria-label="Back to the lobby"><svg class="ico"><use href="#i-back"/></svg>Back</button><h2 id="s-title">Match settings</h2><button id="l-presets" class="link">Presets</button></div>
-  <nav id="s-tabs" class="tabs">
-    <button data-tab="mode"><svg class="ico"><use href="#i-paw"/></svg>Mode</button>
-    <button data-tab="time"><svg class="ico"><use href="#i-clock"/></svg>Time</button>
-    <button data-tab="zone"><svg class="ico"><use href="#i-zone"/></svg>Zone</button>
-    <button data-tab="extras"><svg class="ico"><use href="#i-spark"/></svg>Extras</button>
-    <button data-tab="powers"><svg class="ico"><use href="#i-bolt"/></svg>Powers</button>
+  <nav id="s-tabs" class="tabs" role="tablist" aria-label="Match settings sections">
+    <button data-tab="mode" role="tab"><svg class="ico"><use href="#i-paw"/></svg>Mode</button>
+    <button data-tab="time" role="tab"><svg class="ico"><use href="#i-clock"/></svg>Time</button>
+    <button data-tab="zone" role="tab"><svg class="ico"><use href="#i-zone"/></svg>Zone</button>
+    <button data-tab="extras" role="tab"><svg class="ico"><use href="#i-spark"/></svg>Extras</button>
+    <button data-tab="powers" role="tab"><svg class="ico"><use href="#i-bolt"/></svg>Powers</button>
   </nav>
   <div id="s-body" class="sbody">
     <div data-pane="mode" id="s-mode"></div>
@@ -230,8 +229,9 @@
       <div><small>Next ping</small><b id="g-ping">--:--</b><div class="prog"><i id="g-pprog"></i></div></div>
     </div>
   </header>
-  <div id="g-alert" class="alert" hidden></div>
+  <div id="g-alert" class="alert" role="status" aria-live="polite" hidden></div>
   <div class="mapbtns">
+    <button id="g-pause" class="fab" aria-label="Pause the hunt for everyone" hidden><svg viewBox="0 0 24 24"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg></button>
     <button id="g-north" class="fab northbtn off" aria-label="Turn map back to north up"><svg class="needle" viewBox="0 0 24 24"><path d="M12 2l4 10h-8z" class="nn"/><path d="M12 22l-4-10h8z" class="ns"/></svg></button>
     <button id="g-me" class="fab" aria-label="Center on me"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/><circle cx="12" cy="12" r="8" fill="none"/></svg></button>
     <button id="g-zone" class="fab" aria-label="Show zone"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none"/><circle cx="12" cy="12" r="5" fill="none" stroke-dasharray="2 2"/></svg></button>
@@ -253,9 +253,7 @@
       <ul id="g-players" class="plist"></ul>
       <div class="row">
         <button id="g-end" class="btn sm ghost">End hunt for everyone</button>
-        <button id="g-voice" class="btn sm ghost">Voice: on</button>
-        <button id="g-sound" class="btn sm ghost">Sounds: on</button>
-        <button id="g-sun" class="btn sm ghost">Sunlight: off</button>
+        <button id="g-opts" class="btn sm ghost">Options</button>
         <button id="g-leave" class="btn sm ghost">Leave</button>
       </div>
     </details>
@@ -268,19 +266,22 @@
   <h2 id="o-title"></h2>
   <p id="o-sub" class="mut"></p>
   <div class="row wrap tools o-tools">
+    <button id="o-share" class="btn sm primary"><svg class="ico"><use href="#i-share"/></svg> Share result</button>
     <button id="o-replay" class="btn sm">Watch replay</button>
     <button id="o-stats" class="btn sm">Leaderboard</button>
   </div>
+  <div id="o-awards" class="oaw" hidden></div>
   <ul id="o-list" class="plist"></ul>
   <p id="o-takeover" class="warn" hidden>The host looks offline. <button id="o-take" class="link">Take over as host</button></p>
-  <button id="o-again" class="btn primary big">New round, same crew</button>
-  <p id="o-wait" class="mut center-t">The host can start a new round.</p>
+  <button id="o-rematch" class="btn primary big">Rematch</button>
+  <button id="o-again" class="btn">Back to the lobby</button>
+  <p id="o-wait" class="mut center-t">The host can start a rematch or go back to the lobby.</p>
   <button id="o-leave" class="btn ghost">Leave hunt</button>
 </section>
 
 <div id="modal" hidden>
   <div class="mcard" role="dialog" aria-modal="true" aria-labelledby="m-title">
-    <h3 id="m-title"></h3>
+    <h3 id="m-title" tabindex="-1"></h3>
     <div id="m-body"></div>
     <div id="m-act" class="row"></div>
   </div>
@@ -294,7 +295,8 @@
   </div>
 </div>
 <div id="black" hidden><b>BLACKOUT</b><span>The hunters jammed your map.</span><strong id="black-t">1:00</strong><small>The zone still counts. Pings keep coming.</small></div>
-<div id="count" hidden><b id="count-n">3</b><span id="count-s"></span></div>
+<div id="pause" hidden><div class="pz-card" role="alertdialog" aria-live="assertive" aria-labelledby="pz-t"><svg class="pz-ic" viewBox="0 0 24 24"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg><b id="pz-t">Paused</b><p id="pz-s"></p><small id="pz-for"></small><button id="pz-go" class="btn primary big">Resume the hunt</button></div></div>
+<div id="count" aria-live="assertive" hidden><b id="count-n">3</b><span id="count-s"></span></div>
 <div id="pocket" hidden>
   <div class="pk-in">
     <b>Pocket mode</b>
@@ -304,10 +306,35 @@
   </div>
 </div>
 
+<div id="crash" hidden><div class="crash-in">
+  <svg class="crash-ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="2.2"/><path d="M12 7v6" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/><circle cx="12" cy="17" r="1.6" fill="currentColor"/></svg>
+  <h2>Something broke</h2>
+  <p>Sorry about that. Tap below to reload. If you were in a hunt, Prowl puts you straight back in and the game keeps going.</p>
+  <button class="btn primary big" onclick="location.reload()">Reload Prowl</button>
+  <details><summary>Details for the host</summary><pre id="crash-msg"></pre></details>
+</div></div>
+<script>
+/* Error screen: shown if Prowl fails to start, or keeps hitting errors (3 in 10 s), instead of a frozen app. */
+(function () {
+  var hits = [], shown = false;
+  function crash(msg) {
+    if (shown) return; shown = true;
+    var c = document.getElementById('crash'); document.getElementById('crash-msg').textContent = String(msg || 'Unknown error').slice(0, 500); c.hidden = false;
+  }
+  window.__prowlCrash = crash;
+  addEventListener('error', function (e) {
+    var f = e.filename || '';
+    if (!/(app|leaflet|leaflet-rotate|mqtt\.min)\.js/.test(f)) return;   // ignore errors from browser extensions and the like
+    var t = Date.now(); hits.push(t); hits = hits.filter(function (x) { return t - x < 10000; });
+    if (!window.__prowlReady || hits.length >= 3) crash((e.message || 'Error') + ' (' + f.split('/').pop().split('?')[0] + ':' + e.lineno + ')');
+  });
+  addEventListener('load', function () { setTimeout(function () { if (!window.__prowlReady) crash('Prowl did not finish starting.'); }, 1500); });
+})();
+</script>
 <script src="vendor/leaflet.js"></script>
 <script>window.__LTouchZoom = L.Map.TouchZoom; /* keep the map's own pinch-zoom; the rotate add-on replaces it */</script>
 <script src="vendor/leaflet-rotate.js"></script>
 <script src="vendor/mqtt.min.js"></script>
-<script src="app.js?v=18"></script>
+<script src="app.js?v=19"></script>
 </body>
 </html>
