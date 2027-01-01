@@ -454,3 +454,14 @@ button .ico{pointer-events:none}
 .tl.zt span{color:var(--ink)}
 .shead .link{display:inline-flex;align-items:center;gap:2px}
 .mapbtns{transition:bottom .2s}
+
+/* connection bar */
+.netbar{position:fixed;left:50%;transform:translateX(-50%);top:calc(var(--st) + 64px);z-index:58;width:min(92vw,520px);display:flex;align-items:center;gap:10px;padding:10px 14px;border-radius:14px;font-size:13.5px;font-weight:600;line-height:1.3;box-shadow:0 8px 24px #000a;pointer-events:none}
+.netbar.down{background:#3a1d12;border:1px solid #93361f;color:#ffd9cc}
+.netbar.up{background:#12301f;border:1px solid var(--ok);color:var(--ok);justify-content:center}
+.netbar b{font-weight:900}
+body[data-view=game] .netbar{top:calc(var(--st) + 96px)}
+body[data-view=settings] .netbar,body[data-view=wait] .netbar,body[data-view=edit] .netbar{top:calc(var(--st) + 12px)}
+.spin{flex:none;width:16px;height:16px;border-radius:50%;border:2.5px solid #ffd9cc55;border-top-color:#ffd9cc;animation:spin 1s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+body.netbar-on #toast{top:calc(var(--st) + 164px)}

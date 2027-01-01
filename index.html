@@ -17,7 +17,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;600;800;900&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="vendor/leaflet.css">
-<link rel="stylesheet" href="app.css?v=15">
+<link rel="stylesheet" href="app.css?v=16">
 </head>
 <body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
@@ -153,6 +153,7 @@
     <p id="l-wait" class="sub">Waiting for the host to start…</p>
   </div>
 </section>
+<div id="netbar" class="netbar" hidden role="status" aria-live="polite"></div>
 <section id="settings" class="screen setp" hidden>
   <div class="shead"><button id="s-cancel" class="link" aria-label="Back to the lobby"><svg class="ico"><use href="#i-back"/></svg>Back</button><h2 id="s-title">Match settings</h2><button id="l-presets" class="link">Presets</button></div>
   <nav id="s-tabs" class="tabs">
@@ -291,6 +292,6 @@
 <script>window.__LTouchZoom = L.Map.TouchZoom; /* keep the map's own pinch-zoom; the rotate add-on replaces it */</script>
 <script src="vendor/leaflet-rotate.js"></script>
 <script src="vendor/mqtt.min.js"></script>
-<script src="app.js?v=15"></script>
+<script src="app.js?v=16"></script>
 </body>
 </html>

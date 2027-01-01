@@ -114,7 +114,7 @@ function connect() {
   const base = S.base;
   S.clients = BROKERS.map(url => {
     const c = mqtt.connect(url, { clientId: 'prowl_' + rid(12), keepalive: 30, reconnectPeriod: 3000, connectTimeout: 10000, clean: true, protocolVersion: 4 });
-    c.on('connect', () => { c.subscribe(base + '/#', { qos: 1 }); netState(); if (S.base === base && S.players[S.me]) pubMe({}); });
+    c.on('connect', () => { c.subscribe(base + '/#', { qos: 1 }); netState(); if (S.base === base && S.players[S.me]) pubMe({}); setTimeout(flushOutbox, 1500); });
     c.on('message', (t, buf) => recv(base, t, buf));
     for (const e of ['close', 'offline', 'reconnect']) c.on(e, netState);
     c.on('error', () => {});
@@ -122,10 +122,52 @@ function connect() {
   });
 }
 function disconnect() { S.clients.forEach(c => { try { c.end(true); } catch {} }); S.clients = []; }
+const netOk = () => S.clients.some(c => c.connected) && navigator.onLine !== false;
 function netState() {
-  const ok = S.clients.some(c => c.connected);
+  const ok = netOk();
   document.body.classList.toggle('offline', !ok);
   document.querySelectorAll('.net').forEach(e => { e.textContent = ok ? 'Connected' : 'Reconnecting…'; });
+  drawNet();
+}
+/* connection bar: shows after 2.5 s without a connection, then "Back online" for 3 s */
+function drawNet() {
+  const el = $('#netbar'); if (!el) return;
+  const ok = netOk(), n = now();
+  if (!S.code || !S.base) { el.hidden = true; document.body.classList.remove('netbar-on'); S.netDown = null; S.netBack = 0; return; }
+  if (!ok) { S.netDown ||= n; S.netBack = 0; }
+  else if (S.netDown) { if (n - S.netDown > 2500) S.netBack = n; S.netDown = null; }
+  const down = !ok && n - S.netDown > 2500, back = ok && S.netBack && n - S.netBack < 3000;
+  el.hidden = !down && !back;
+  document.body.classList.toggle('netbar-on', !el.hidden);
+  el.className = 'netbar ' + (down ? 'down' : 'up');
+  let h = '';
+  if (down) {
+    const ob = outboxPending(), nc = ob.filter(e => e.k === 'catch').length, np = ob.length - nc;
+    const saved = [nc && (nc === 1 ? '1 catch' : nc + ' catches'), np && (np === 1 ? '1 checkpoint' : np + ' checkpoints')].filter(Boolean).join(' and ');
+    h = `<i class="spin"></i><span><b>No connection.</b> Reconnecting\u2026 ${saved ? `Your ${saved} ${ob.length === 1 ? 'is' : 'are'} saved and will send.` : S.view === 'game' ? 'Keep playing. Your spot updates when you\u2019re back.' : ''}</span>`;
+  } else if (back) h = '<span><b>\u2713 Back online</b></span>';
+  if (el._h !== h) { el.innerHTML = h; el._h = h; }
+}
+function nudgeNet() {
+  S.clients.forEach(c => { if (!c.connected && !c.reconnecting && !c.disconnecting) { try { c.reconnect(); } catch {} } });
+  netState();
+}
+/* outbox: catches and checkpoints are saved on the phone and re-sent until the host's state shows them */
+const obKey = () => 'prowl.outbox.' + S.code;
+function queueSend(ev) { const ob = LS.get(obKey(), []); ob.push(ev); LS.set(obKey(), ob.slice(-30)); }
+function delivered(ev) {
+  const r = S.room; if (!r || ev.round !== r.round) return true;   // another round: no longer needed
+  if (ev.k === 'catch') return !!r.caught?.[ev.target];
+  if (ev.k === 'cp') return !!r.cpd?.[ev.i];
+  return true;
+}
+function outboxPending() { return S.code && S.room ? LS.get(obKey(), []).filter(ev => !delivered(ev)) : []; }
+function flushOutbox() {
+  if (!S.code || !S.room) return;
+  const all = LS.get(obKey(), []); if (!all.length) return;
+  const left = all.filter(ev => !delivered(ev));
+  if (left.length !== all.length) LS.set(obKey(), left);
+  for (const ev of left) { onEvent(ev); if (netOk()) pub('e', ev, false); }   // re-applies it here too, e.g. after the app was closed
 }
 async function pub(sub, obj, retain) {
   if (!S.base) return;
@@ -721,11 +763,14 @@ function startLocation() {
   if (!('geolocation' in navigator)) { S.locErr = 'This browser can\u2019t share your location.'; return; }
   S.watch = navigator.geolocation.watchPosition(pos => {
     const c = pos.coords, prev = S.loc;
-    S.loc = { lat: c.latitude, lng: c.longitude, acc: Math.round(c.accuracy), t: now() };
     S.locErr = null;
+    const f = smoothFix(c);
+    if (!f) { render(); return; }   // a sudden bad reading: keep the last good spot
+    S.loc = { lat: +f.lat.toFixed(7), lng: +f.lng.toFixed(7), acc: Math.round(c.accuracy), t: now() };
     const moved = !prev || dist([prev.lat, prev.lng], [S.loc.lat, S.loc.lng]) > 6;
-    if ((moved && now() - S.lastPub > 2500) || now() - S.lastPub > 10000) pubMe({});
-    else if (moved && !S.locT) S.locT = setTimeout(() => { S.locT = null; pubMe({}); }, Math.max(200, 2600 - (now() - S.lastPub)));   // send the move as soon as allowed
+    const gap = calmPhase() ? 10000 : 2500;   // battery: send moves less often in the lobby and during the head start
+    if ((moved && now() - S.lastPub > gap) || now() - S.lastPub > 10000) pubMe({});
+    else if (moved && !S.locT) S.locT = setTimeout(() => { S.locT = null; pubMe({}); }, Math.max(200, gap + 100 - (now() - S.lastPub)));   // send the move as soon as allowed
     if (S.mapFit == null && S.view === 'lobby' && !S.room?.settings?.center) { map.setView([S.loc.lat, S.loc.lng], 16); S.mapFit = 'me'; }
     render();
   }, err => {
@@ -736,6 +781,21 @@ function startLocation() {
   }, { enableHighAccuracy: true, maximumAge: 3000, timeout: 20000 });
 }
 function stopLocation() { if (S.watch != null) navigator.geolocation.clearWatch(S.watch); S.watch = null; }
+function calmPhase() {
+  const r = S.room; if (!r) return true;
+  return r.phase === 'lobby' || (r.phase === 'live' && !!r.startAt && now() < T().hunt);
+}
+/* GPS smoothing: small wobbles inside the reported accuracy are averaged out (a simple Kalman filter),
+   real moves snap straight through, and a sudden much worse reading is ignored for up to 20 s */
+function smoothFix(c) {
+  const t = now(), acc = Math.max(3, c.accuracy || 30), z = [c.latitude, c.longitude], f = S.kf;
+  const fresh = () => (S.kf = { lat: z[0], lng: z[1], P: acc * acc, t, acc });
+  if (!f || t - f.t > 60000) return fresh();
+  if (acc > 40 && acc > 3 * f.acc && t - f.t < 20000) return null;
+  if (dist([f.lat, f.lng], z) > acc) return fresh();
+  const dt = Math.max(.2, (t - f.t) / 1000), P = f.P + (6 * dt) ** 2, K = P / (P + acc * acc);
+  return (S.kf = { lat: f.lat + K * (z[0] - f.lat), lng: f.lng + K * (z[1] - f.lng), P: (1 - K) * P, t, acc: Math.min(acc, Math.sqrt(P)) });
+}
 
 /* ---------- sound, toast, modal, wake lock ---------- */
 let actx = null;
@@ -1033,7 +1093,7 @@ function pickView() {
 function draw() {
   const v = pickView();
   if (v !== S.view) {
-    S.view = v;
+    S.view = v; document.body.dataset.view = v;
     for (const id of ['home', 'wait', 'lobby', 'settings', 'edit', 'game', 'over']) $('#' + id).hidden = id !== v;
     $('#l-top').hidden = v !== 'lobby';
     if (v !== 'lobby' && $('#m-load')) closeModal();
@@ -1042,6 +1102,7 @@ function draw() {
     if (v !== 'edit' && edMk.length) { edLine.remove(); edMk.forEach(m => m.remove()); edMk = []; S.editing = false; }
     if (v !== 'edit') setTimeout(() => { map.invalidateSize(); if (v === 'game' || v === 'over' || (v === 'lobby' && center())) fitZone(); }, 60);
     keepAwake(v === 'game');
+    if (v === 'over') stopLocation(); else if (S.key && v !== 'home') startLocation();   // battery: no GPS on the results screen
   }
   if (S.pocket && v !== 'game') pocket(false);
   if (v !== 'game') { $('#count').hidden = true; $('#black').hidden = true; }
@@ -1055,6 +1116,7 @@ function draw() {
   $('#over').hidden = v !== 'over' || !!S.replay;
   $('#replay').hidden = !S.replay;
   if (S.replay) drawReplay();
+  if (S.pocket && v === 'game') return;   // battery: the screen is black, skip the map
   drawZone(); drawPlayers(); drawCps(); syncCompass();
 }
 function drawHome() {
@@ -1407,6 +1469,8 @@ function drawOver() {
 function tick() {
   if (!S.code) return;
   const n = now();
+  netState();
+  if (n - (S.obAt || 0) > 5000) { S.obAt = n; flushOutbox(); }
   if (n - S.lastPub > 10000) { pubMe({}); LS.set('prowl.lastAt', n); }
   const r = S.room;
   if (r && r.phase === 'over' && S.trackRound === r.round && S.trFinal !== r.round) { S.trFinal = r.round; pubTrack(); }
@@ -1435,7 +1499,7 @@ function tick() {
           delete S.hold[i];
           const ev = { k: 'cp', eid: rid(10), i, by: S.me, at: n, round: r.round };
           const mine = (S.players[S.me]?.cps || []).filter(x => x.round === r.round);
-          pubMe({ cps: [...mine, { i, at: n, round: r.round }] }); pub('e', ev, false); onEvent(ev);
+          pubMe({ cps: [...mine, { i, at: n, round: r.round }] }); queueSend(ev); pub('e', ev, false); onEvent(ev);
         }
       });
     }
@@ -1606,10 +1670,12 @@ function startHunt() {
   err.hidden = true; err.dataset.sticky = '';
   const go = () => pubState({ phase: 'live', roles, squad, ring, caught: {}, cpd: {}, startAt: now() + COUNTDOWN, settings: { ...S.room.settings, center: c } });
   const notReady = ps.filter(p => p.ready !== S.room.round && p.id !== S.me);   // tapping Start counts as the host being ready
-  if (!notReady.length) return go();
+  const weak = ps.filter(p => !p.loc || p.loc.acc > 50);
+  if (!notReady.length && !weak.length) return go();
   modal({
-    title: `${notReady.length} ${notReady.length === 1 ? 'player isn\u2019t' : 'players aren\u2019t'} ready`,
-    body: `<p>${notReady.map(p => esc(p.name)).join(', ')} ${notReady.length === 1 ? 'hasn\u2019t' : 'haven\u2019t'} tapped Ready yet.</p>`,
+    title: weak.length ? 'Check before you start' : `${notReady.length} ${notReady.length === 1 ? 'player isn\u2019t' : 'players aren\u2019t'} ready`,
+    body: (notReady.length ? `<p>${weak.length ? '<b>Not ready:</b> ' : ''}${notReady.map(p => esc(p.name)).join(', ')} ${notReady.length === 1 ? 'hasn\u2019t' : 'haven\u2019t'} tapped Ready yet.</p>` : '') +
+      (weak.length ? `<p><b>Weak GPS:</b> ${weak.map(p => `${esc(p.name)} (${p.loc ? '\u00b1' + p.loc.acc + ' m' : 'no location'})`).join(', ')}</p><p class="mut">Their pings may land in the wrong spot and catch range checks may fail. Stepping outside, away from tall buildings, usually fixes it within a minute.</p>` : ''),
     actions: [{ label: 'Wait', cls: 'btn' }, { label: 'Start anyway', cls: 'btn primary', run: go }],
   });
 }
@@ -1656,8 +1722,9 @@ function catchFlow() {
 function reportCatch(target, by) {
   const r = S.room, ev = { k: 'catch', eid: rid(10), target, by, at: now(), round: r.round };
   if (by === S.me) { const claims = [...(S.players[S.me]?.claims || []).filter(c => c.round === r.round), { target, at: ev.at, round: r.round }]; pubMe({ claims }); }
-  pub('e', ev, false);
+  queueSend(ev); pub('e', ev, false);
   onEvent(ev);
+  if (!netOk()) toast('No signal right now. The catch is saved and will send as soon as you\u2019re back online.');
   render();
 }
 async function share() {
@@ -1691,6 +1758,9 @@ $('#f-home').addEventListener('submit', e => {
 });
 $('#h-code').addEventListener('input', e => { $('#h-err').hidden = true; });
 $('#w-cancel').addEventListener('click', leave);
+addEventListener('online', nudgeNet);
+addEventListener('offline', netState);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && S.code && S.base) { nudgeNet(); if (S.players[S.me] && !S.selfWait) pubMe({}); setTimeout(flushOutbox, 1500); } });
 $('#l-share').addEventListener('click', share);
 $('#l-copy').addEventListener('click', copyLink);
 $('#l-leave').addEventListener('click', () => modal({ title: 'Leave this hunt?', body: '<p>You can rejoin later with the same code.</p>', actions: [{ label: 'Stay', cls: 'btn' }, { label: 'Leave', cls: 'btn hunt', run: leave }] }));
@@ -1799,5 +1869,5 @@ if ('serviceWorker' in navigator && location.protocol === 'https:') {
 }
 
 // test hook
-window.__prowl = S; window.__map = map; window.__T = T; window.__radius = radiusAt; window.__zone = n => zonePolyAt(n);
+window.__prowl = S; window.__map = map; window.__T = T; window.__radius = radiusAt; window.__zone = n => zonePolyAt(n); window.__smooth = smoothFix; window.__calm = calmPhase; window.__outbox = outboxPending; window.__pubState = pubState;
 }
