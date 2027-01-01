@@ -1038,11 +1038,17 @@ document.body.classList.toggle('sun', sunOn());
 applyText();
 if (sunOn()) document.querySelector('meta[name=theme-color]').content = '#f4f2ec';
 setTiles();
-const zoneMask = L.polygon([], { stroke: false, fillColor: '#000', fillOpacity: .42, interactive: false }).addTo(map);
-const zoneNow = L.circle([0, 0], { radius: 1, color: '#ffd400', weight: 3, fill: false, interactive: false });
-const zoneNext = L.circle([0, 0], { radius: 1, color: '#ffd400', weight: 2, dashArray: '6 8', opacity: .7, fill: false, interactive: false });
-const zonePolyNow = L.polygon([], { color: '#ffd400', weight: 3, fill: false, interactive: false });
-const zonePolyNext = L.polygon([], { color: '#ffd400', weight: 2, dashArray: '6 8', opacity: .7, fill: false, interactive: false });
+/* The zone gets its own drawing layer with a wide margin around the screen (1.5 screens each way), so a
+   pinch or a turned map shows zone that's already drawn instead of blank edges until you let go. */
+const zoneR = L.svg({ padding: 1.5 });
+const zoneMask = L.polygon([], { renderer: zoneR, stroke: false, fillColor: '#000', fillOpacity: .42, interactive: false }).addTo(map);
+const zoneNow = L.circle([0, 0], { renderer: zoneR, radius: 1, color: '#ffd400', weight: 3, fill: false, interactive: false });
+const zoneNext = L.circle([0, 0], { renderer: zoneR, radius: 1, color: '#ffd400', weight: 2, dashArray: '6 8', opacity: .7, fill: false, interactive: false });
+const zonePolyNow = L.polygon([], { renderer: zoneR, color: '#ffd400', weight: 3, fill: false, interactive: false });
+const zonePolyNext = L.polygon([], { renderer: zoneR, color: '#ffd400', weight: 2, dashArray: '6 8', opacity: .7, fill: false, interactive: false });
+let zoneKey = '', zooming = false;
+map.on('zoomstart', () => { zooming = true; });
+map.on('zoomend', () => { zooming = false; zoneKey = ''; drawZone(); });
 const fogs = {};
 map.on('click', e => {
   const pt = [+e.latlng.lat.toFixed(6), +e.latlng.lng.toFixed(6)];
@@ -1100,8 +1106,12 @@ function circlePts(c, r) {
 }
 function drawZone() {
   const r = S.room, c = r && center();
-  if (!c || S.view === 'home' || S.view === 'wait' || (S.view === 'edit' && S.editShape !== 'cps' && S.editShape !== 'final')) { zoneMask.setLatLngs([]); zoneNow.remove(); zoneNext.remove(); zonePolyNow.remove(); zonePolyNext.remove(); return; }
+  if (!c || S.view === 'home' || S.view === 'wait' || (S.view === 'edit' && S.editShape !== 'cps' && S.editShape !== 'final')) { zoneKey = ''; zoneMask.setLatLngs([]); zoneNow.remove(); zoneNext.remove(); zonePolyNow.remove(); zonePolyNext.remove(); return; }
   const world = [[85, -180], [85, 180], [-85, 180], [-85, -180]], n = S.replay ? S.room.startAt + S.replay.t : clock();
+  if (zooming) return;   // redrawing mid-pinch makes the zone jump; it's redrawn when the zoom ends
+  const key = [S.view, isPoly() ? JSON.stringify(zonePolyAt(n)) + '|' + JSON.stringify(nextZonePoly(n)) : c.join() + '|' + radiusAt(n) + '|' + nextRadius(n), r.phase, !!outcome(), S.editShape].join('|');
+  if (key === zoneKey) return;
+  zoneKey = key;
   if (isPoly()) {
     zoneNow.remove(); zoneNext.remove();
     const cur = zonePolyAt(n), editing = S.view === 'edit';
