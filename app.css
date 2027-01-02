@@ -641,3 +641,5 @@ body.sun .trap{background:#fffffff0}
 .jail .ico{width:19px;height:19px}
 .jail .plabel{top:34px}
 body.sun .jail{background:#fff}
+/* v23: you/host labels blend into the row, so a cut-off label is just faint "…" */
+.tag{background:none;color:var(--mut);padding:1px 2px}
