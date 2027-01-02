@@ -624,3 +624,8 @@ body.bigtext .tools{row-gap:8px}
 .crash-in details{color:#6f7780;font-size:12px;width:100%}
 .crash-in pre{white-space:pre-wrap;text-align:left;background:#171a1e;border-radius:10px;padding:10px;font-size:11px}
 .tog .tx span{display:block;line-height:1.35}
+/* sunlight mode: home screen and leftover light-on-dark text */
+body.sun #home{background:radial-gradient(120% 70% at 50% 0%,#fff1b8 0%,var(--bg) 62%)}
+body.sun .radar g[fill=none]{stroke:#c98a00;stroke-opacity:.9}
+body.sun .radar g[stroke="#ffffff"]{stroke:#000;stroke-opacity:.08}
+body.sun .lede,body.sun .how li,body.sun .tip,body.sun .edit-top p{color:#3a4047}
