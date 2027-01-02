@@ -22,6 +22,8 @@ const MODES = {
   duel: { name: 'Two-way', desc: 'Hunters get pinged to runners too.', convert: true, twoWay: true },
   squads: { name: 'Squads', desc: 'Runners split into teams and only see their own squad. The squad with the most runners left wins.', convert: true, squads: true },
   assassin: { name: 'Assassin', desc: 'Everyone gets a secret target. Catch yours and take over their target. Last one standing wins.', convert: false, assassin: true },
+  killer: { name: 'Hidden killer', desc: 'A secret killer hides among you and tags people when nobody is looking. Accuse the right person to win, but a wrong guess knocks you both out.', convert: false, killer: true },
+  jail: { name: 'Jailbreak', desc: 'Caught runners go to jail. A free runner who reaches the jail breaks everyone out. Hunters win by jailing every runner at once.', convert: false, jail: true },
   points: { name: 'Checkpoints', desc: 'Runners must reach every checkpoint before time runs out. Caught runners are out.', convert: false, cps: true },
 };
 const POWERS = {
@@ -34,10 +36,14 @@ const POWERS = {
   scout: { name: 'Scout', side: 'r', desc: 'See every hunter live for 10 seconds.' },
   blackout: { name: 'Blackout', side: 'h', desc: 'Runners lose their map for 60 seconds.' },
   quick: { name: 'Quick ping', side: 'h', desc: 'The next ping comes a minute early.' },
+  trap: { name: 'Trap', side: 'h', desc: 'Drop a hidden trap on the map. If a runner walks within 20 m of it, hunters see where they are.' },
 };
-const MODE_IC = { pack: 'i-paw', elim: 'i-skull', fog: 'i-fog', duel: 'i-duel', squads: 'i-team', assassin: 'i-target', points: 'i-flag' };
-const POW_IC = { ghost: 'i-ghost', decoy: 'i-pin', radar: 'i-radar', sniff: 'i-nose', smoke: 'i-cloud', double: 'i-two', scout: 'i-eye', blackout: 'i-moon', quick: 'i-bolt' };
-const POW_SHORT = { ghost: 'Skip your next ping', decoy: 'Fake ping where you tap', radar: 'Ping every runner now', sniff: 'Distance to nearest runner', smoke: 'Next ping is a fuzzy circle', double: 'Real pin plus a fake one', scout: 'See hunters live for 10 s', blackout: 'Runners\u2019 maps go dark for 1 min', quick: 'Next ping a minute early' };
+const MODE_IC = { pack: 'i-paw', elim: 'i-skull', fog: 'i-fog', duel: 'i-duel', squads: 'i-team', assassin: 'i-target', points: 'i-flag', killer: 'i-mask', jail: 'i-jail' };
+const POW_IC = { ghost: 'i-ghost', decoy: 'i-pin', radar: 'i-radar', sniff: 'i-nose', smoke: 'i-cloud', double: 'i-two', scout: 'i-eye', blackout: 'i-moon', quick: 'i-bolt', trap: 'i-trap' };
+const POW_SHORT = { trap: 'Hidden trap pings runners', ghost: 'Skip your next ping', decoy: 'Fake ping where you tap', radar: 'Ping every runner now', sniff: 'Distance to nearest runner', smoke: 'Next ping is a fuzzy circle', double: 'Real pin plus a fake one', scout: 'See hunters live for 10 s', blackout: 'Runners\u2019 maps go dark for 1 min', quick: 'Next ping a minute early' };
+const JAIL_R = 20, JAIL_HOLD = 5000, JAIL_SAFE = 30000;   // jail radius (m), time to stand there to break everyone out, how long the freed are safe
+const TRAP_R = 20;   // a runner this close (m) springs a trap
+const LIVE_OFF = ['ghost', 'decoy', 'smoke', 'double', 'radar', 'sniff', 'quick', 'trap'];   // powers that make no sense with live tracking
 const SMOKE_R = 150, QUICK_WARN = 20000, BLACKOUT = 60000, SCOUT = 10000;
 const CP_R = 25, CP_HOLD = 10000, CP_MAX = 8;   // checkpoint radius (m), time to hold it (ms), most checkpoints
 const SQUADS = ['Blue', 'Green', 'Purple', 'Pink'];
@@ -52,7 +58,7 @@ const OPTS = [
   { k: 'fin',  label: 'Final zone size', vals: [1, .75, .5, .33, .2, -1], shapes: ['square', 'draw'], lab: x => x === -1 ? 'Draw it' : x === 1 ? 'No shrink' : Math.round(x * 100) + '%' },   // -1: the host draws the final zone
 ];
 const SHAPES = [['circle', 'Circle'], ['square', 'Square'], ['draw', 'Draw your own']];
-const DEFAULTS = { mode: 'pack', head: 3, ping: 3, dur: 30, r0: 700, r1: 150, nsq: 2, shape: 'circle', poly: null, sq: 600, fin: .5, center: null, frenzy: 0, range: 0, cps: null, pw: { on: 0, ghost: 1, decoy: 1, radar: 1, sniff: 1, smoke: 1, double: 1, scout: 1, blackout: 1, quick: 1, uses: 1 } };
+const DEFAULTS = { mode: 'pack', head: 3, ping: 3, dur: 30, r0: 700, r1: 150, nsq: 2, shape: 'circle', poly: null, sq: 600, fin: .5, center: null, frenzy: 0, range: 0, cps: null, pw: { on: 0, ghost: 1, decoy: 1, radar: 1, sniff: 1, smoke: 1, double: 1, scout: 1, blackout: 1, quick: 1, trap: 1, uses: 1 }, live: 0, mz: 0 };
 const COUNTDOWN = 3600;   // 3-2-1 before the head start
 
 /* ---------- helpers ---------- */
@@ -96,7 +102,7 @@ const S = {
   loc: null, locErr: null, watch: null, lastPub: 0, lastPing: null, warned: null,
   clients: [], view: null, wake: null, mk: {}, mapFit: null, waitTimer: null, outBeep: 0,
   cpd: {}, hold: {}, picking: null, sniffUntil: 0, scoutUntil: 0, blackUntil: 0, quick: {}, qkey: '',
-  track: [], trackRound: null, trPub: 0, tracks: {}, replay: null,
+  track: [], trackRound: null, trPub: 0, tracks: {}, replay: null, frees: [], lastFree: 0, freed: {}, jailHold: null,
 };
 
 /* ---------- crypto ---------- */
@@ -170,6 +176,8 @@ function delivered(ev) {
   const r = S.room; if (!r || ev.round !== r.round) return true;   // another round: no longer needed
   if (ev.k === 'catch') return !!r.caught?.[ev.target];
   if (ev.k === 'cp') return !!r.cpd?.[ev.i];
+  if (ev.k === 'accuse') return !!r.caught?.[ev.target];
+  if (ev.k === 'free') return !!r.frees?.some(f => f.at === ev.at);
   return true;
 }
 function outboxPending() { return S.code && S.room ? LS.get(obKey(), []).filter(ev => !delivered(ev)) : []; }
@@ -198,6 +206,7 @@ async function recv(base, topic, buf) {
 }
 
 /* ---------- message handling ---------- */
+function resetRound() { S.caught = {}; S.cpd = {}; S.hold = {}; S.lastPing = null; S.warned = null; S.mapFit = null; S.picking = null; S.sniffUntil = 0; S.scoutUntil = 0; S.blackUntil = 0; S.quick = {}; S.qkey = ''; schedMemo.key = ''; S.frees = []; S.lastFree = 0; S.freed = {}; S.jailHold = null; }
 function onState(m) {
   if (S.room && m.t <= S.room.t) return;
   if (m.kicked?.[S.me] || (m.locked && m.host !== S.me && !(m.allow || []).includes(S.me))) {
@@ -209,8 +218,9 @@ function onState(m) {
   const fresh = !S.room || S.room.round !== m.round;
   S.room = m;
   clearTimeout(S.waitTimer);
-  if (fresh) { S.caught = {}; S.cpd = {}; S.hold = {}; S.lastPing = null; S.warned = null; S.mapFit = null; S.picking = null; S.sniffUntil = 0; S.scoutUntil = 0; S.blackUntil = 0; S.quick = {}; S.qkey = ''; schedMemo.key = ''; }
-  for (const [id, c] of Object.entries(m.caught || {})) addCatch(id, c.by, c.at, m.round);
+  if (fresh) resetRound();
+  for (const [id, c] of Object.entries(m.caught || {})) addCatch(id, c.by, c.at, m.round, c);
+  for (const f of m.frees || []) addFree(f.at, f.by, m.round);
   for (const [i, c] of Object.entries(m.cpd || {})) addCp(+i, c.by, c.at, m.round);
   for (const p of Object.values(S.players)) mergeFromPlayer(p);
 }
@@ -234,8 +244,10 @@ function onPlayer(m) {
 }
 function mergeFromPlayer(p) {
   if (!S.room) return;
-  if (p.caught) addCatch(p.id, p.caught.by, p.caught.at, p.caught.round);
-  for (const c of p.claims || []) addCatch(c.target, p.id, c.at, c.round);
+  if (p.caught) addCatch(p.id, p.caught.by, p.caught.at, p.caught.round, p.caught);
+  for (const c of p.claims || []) addCatch(c.target, p.id, c.at, c.round, c);
+  for (const a of p.acc || []) applyAccuse(a, p.id, a.round);
+  for (const f of p.frees || []) addFree(f.at, p.id, f.round);
   for (const c of p.cps || []) addCp(c.i, p.id, c.at, c.round);
   for (const q of p.qp || []) addQuick(q.i, q.tm, q.round, q.at);
 }
@@ -246,7 +258,9 @@ function addQuick(i, tm, round, at) {
 function onEvent(m) {
   if (!m || !m.eid || S.seen.has(m.eid)) return;
   S.seen.add(m.eid);
-  if (m.k === 'catch') addCatch(m.target, m.by, m.at, m.round);
+  if (m.k === 'catch') addCatch(m.target, m.by, m.at, m.round, m);
+  if (m.k === 'accuse') applyAccuse(m, m.by, m.round);
+  if (m.k === 'free') addFree(m.at, m.by, m.round);
   if (m.k === 'cp') addCp(m.i, m.by, m.at, m.round);
   if (m.k === 'radar' && S.room && m.round === S.room.round) onRadar(m);
   if (m.k === 'quick' && addQuick(m.i, m.tm, m.round, m.at) && now() - m.at < 30000) {
@@ -254,6 +268,7 @@ function onEvent(m) {
     toast(`Quick ping! The next ping is in ${sec} seconds.`, 'h'); sfx('alarm'); say(`Quick ping. The next ping is in ${sec} seconds.`);
   }
   if (m.k === 'blackout' && S.room && m.round === S.room.round) onBlackout(m);
+  if (m.k === 'trap' && S.room && m.round === S.room.round) onTrap(m);
 }
 function onBlackout(m) {
   if (now() - m.at > BLACKOUT) return;
@@ -264,7 +279,7 @@ function onBlackout(m) {
 }
 /* each player picks 2 powers per side in the lobby (kept on this phone) */
 function loadoutFor(side) {
-  const pw = pwSet(), allowed = Object.keys(POWERS).filter(k => pw[k] && (side === 'a' || POWERS[k].side === side));
+  const live = !!S.room?.settings?.live, pw = pwSet(), allowed = Object.keys(POWERS).filter(k => pw[k] && (side === 'a' || POWERS[k].side === side) && !(live && LIVE_OFF.includes(k)) && !(side === 'a' && k === 'trap'));
   const pick = (LS.get('prowl.load', {})[side] || []).filter(k => allowed.includes(k)).slice(0, 2);
   for (const k of allowed) { if (pick.length >= 2) break; if (!pick.includes(k)) pick.push(k); }
   return { pick, allowed };
@@ -332,8 +347,8 @@ function recordStats() {
   const players = {};
   for (const [id, role] of Object.entries(r.roles)) {
     const c = S.caught[id], tr = trackOf(id);
-    let won = M.assassin ? asnWinners().includes(id) : role === o.winner;
-    if (won && role === 'r' && !M.cps) won = M.squads ? squadStandings().some(q => q.left === topLeft && q.ids.includes(id)) : !c;
+    let won = M.killer ? ((r.killers || []).includes(id) ? o.winner === 'h' : o.winner === 'r') : M.assassin ? asnWinners().includes(id) : role === o.winner;
+    if (won && role === 'r' && !M.cps && !M.killer) won = M.squads ? squadStandings().some(q => q.left === topLeft && q.ids.includes(id)) : !c;
     players[id] = {
       name: S.players[id]?.name || 'Player', role, won: won ? 1 : 0,
       catches: Object.entries(S.caught).filter(([tid, x]) => x.by === id && tid !== id).length,
@@ -434,12 +449,34 @@ function onRadar(m) {
     if (m.by !== S.me) say(`${nameOf(m.by)} used Radar.`);
   }
 }
-function addCatch(target, by, at, round) {
+function addCatch(target, by, at, round, x = {}) {
   const r = S.room;
   if (!r || round !== r.round || S.caught[target]) return;
   if (r.roles && r.roles[target] && r.roles[target] !== 'r') return;
-  S.caught[target] = { by, at };
+  if (mode().jail) {
+    const f = S.frees.filter(x => x.at >= at).sort((a, b) => a.at - b.at)[0];   // broken out since then (also rebuilds the safe time after a reopen)
+    if (f) { S.freed[target] = Math.max(S.freed[target] || 0, f.at); return; }
+    if (S.freed[target] && at - S.freed[target] < JAIL_SAFE) return;   // still safe
+  }
+  S.caught[target] = { by, at, how: x.how || null, pos: x.pos || null };
   const recent = now() - at < 90000;
+  if (mode().killer && r.phase !== 'lobby') {   // Hidden killer: nobody is told who did it
+    if (target === S.me) {
+      S.blackUntil = 0; pubMe({ caught: { by, at, round, how: x.how || null, pos: x.pos || null } });
+      if (recent) {
+        pocket(false); sfx('caught');
+        const t = x.how === 'caught' ? ['You\u2019ve been caught', `${esc(nameOf(by))} worked out that you\u2019re the killer.`]
+          : x.how === 'wrong' ? ['You\u2019re out', x.self ? 'Wrong guess. You and the person you accused are both out.' : `${esc(nameOf(by))} wrongly accused you, so you\u2019re both out.`]
+          : ['You were taken out', 'Stay quiet: you can\u2019t tell anyone who did it. You can watch the rest of the game.'];
+        say(t[0]); modal({ title: t[0], body: `<p>${t[1]}</p>`, actions: [{ label: 'Got it', cls: 'btn primary' }] });
+      }
+    } else if (recent && !x.self) {
+      const msg = x.how === 'caught' ? `${nameOf(by)} caught the killer: ${nameOf(target)}!` : x.how === 'wrong' ? `${nameOf(by)} accused ${nameOf(target)} and was wrong. Both are out.` : `${nameOf(target)} was taken out!`;
+      toast(msg, 'h'); sfx(x.how === 'caught' ? 'catch' : 'out'); say(msg);
+    }
+    if (isHost()) queueStatePub();
+    return;
+  }
   if (target === S.me) {
     S.blackUntil = 0; S.scoutUntil = 0;
     pubMe({ caught: { by, at, round } });
@@ -448,8 +485,8 @@ function addCatch(target, by, at, round) {
       const who = by && S.players[by] ? S.players[by].name : 'a hunter';
       sfx('caught'); say(`You got caught by ${who}.`);
       modal({
-        title: 'You got caught',
-        body: `<p>${esc(who)} got you.${mode().convert ? ' You\u2019re a hunter now. Go find the others.' : ' You\u2019re out, but you can watch the rest of the hunt.'}</p>`,
+        title: mode().jail ? 'You\u2019re in jail' : 'You got caught',
+        body: `<p>${esc(who)} got you.${mode().jail ? ' Walk to the jail on your map and wait there. A teammate who reaches it breaks everyone out.' : mode().convert ? ' You\u2019re a hunter now. Go find the others.' : ' You\u2019re out, but you can watch the rest of the hunt.'}</p>`,
         actions: [{ label: 'Got it', cls: 'btn primary' }],
       });
     }
@@ -458,13 +495,53 @@ function addCatch(target, by, at, round) {
     toast(by === S.me ? `You got ${nameOf(target)}! Your new target: ${nameOf(targetOf(S.me)) }` : `${nameOf(target)} is out. ${left} left.`, 'h');
     sfx(by === S.me ? 'catch' : 'out'); if (by === S.me) confetti(); say(by === S.me ? `You got ${nameOf(target)}. Your new target is ${nameOf(targetOf(S.me))}.` : `${nameOf(target)} is out. ${left} left.`);
   } else if (recent) {
-    toast(`${nameOf(target)} was caught${by && by !== target ? ' by ' + nameOf(by) : ''}`, 'h');
+    toast(`${nameOf(target)} was ${mode().jail ? 'sent to jail' : 'caught'}${by && by !== target ? ' by ' + nameOf(by) : ''}`, 'h');
     sfx(by === S.me ? 'catch' : 'out'); if (by === S.me) confetti(); say(`${nameOf(target)} was caught${by && by !== target ? ' by ' + nameOf(by) : ''}.`);
   }
   if (isHost()) queueStatePub();
 }
 let stateQ = null;
-function queueStatePub() { clearTimeout(stateQ); stateQ = setTimeout(() => pubState({ caught: { ...S.caught }, cpd: { ...S.cpd } }), 400); }
+function queueStatePub() { clearTimeout(stateQ); stateQ = setTimeout(() => pubState({ caught: { ...S.caught }, cpd: { ...S.cpd }, frees: [...S.frees] }), 400); }
+/* Hidden killer */
+const isKiller = id => !!S.room?.killers?.includes(id);
+const isKM = () => !!mode().killer && S.room?.phase !== 'lobby' && Array.isArray(S.room?.killers);
+function applyAccuse(a, by, round) {
+  if (!S.room || round !== S.room.round) return;
+  if (a.right) addCatch(a.target, by, a.at, round, { how: 'caught' });
+  else { addCatch(a.target, by, a.at, round, { how: 'wrong' }); addCatch(by, a.target, a.at, round, { how: 'wrong', self: true }); }
+}
+function accuse(target) {
+  const r = S.room, a = { target, right: isKiller(target), at: now(), round: r.round };
+  pubMe({ acc: [...(S.players[S.me]?.acc || []).filter(x => x.round === r.round), a] });
+  const ev = { k: 'accuse', eid: rid(10), by: S.me, ...a };
+  queueSend(ev); pub('e', ev, false); onEvent(ev); render();
+}
+const myPos = () => S.loc ? [+S.loc.lat.toFixed(6), +S.loc.lng.toFixed(6)] : null;
+/* Jailbreak: a free runner reaching the jail frees everyone caught before that moment */
+const jailPos = () => S.room?.settings?.jail || center();
+function addFree(at, by, round) {
+  if (!S.room || round !== S.room.round || S.frees.some(f => f.at === at)) return;
+  S.frees.push({ at, by }); S.lastFree = Math.max(S.lastFree, at);
+  const out = Object.keys(S.caught).filter(id => S.caught[id].at <= at);
+  for (const id of out) { delete S.caught[id]; S.freed[id] = at; }
+  if (now() - at < 30000 && out.length) {
+    if (out.includes(S.me)) { toast(`You\u2019re free! ${nameOf(by)} broke you out. You\u2019re safe for 30 seconds.`, 'h'); sfx('go'); say('You are free. Run!'); }
+    else { const msg = by === S.me ? `Jailbreak! You freed ${out.length} runner${out.length === 1 ? '' : 's'}.` : `Jailbreak! ${nameOf(by)} freed ${out.length} runner${out.length === 1 ? '' : 's'}.`; toast(msg, 'h'); sfx(by === S.me ? 'catch' : roleOf(S.me) === 'h' ? 'out' : 'cp'); say(msg); if (by === S.me) confetti(); }
+  }
+  if (isHost()) queueStatePub();
+}
+function checkJail(n) {   // a free runner standing at the jail for a few seconds breaks everyone out
+  const r = S.room;
+  if (!mode().jail || roleOf(S.me) !== 'r' || !S.loc || !initialRunners().some(id => S.caught[id])) { S.jailHold = null; return; }
+  const inside = dist([S.loc.lat, S.loc.lng], jailPos()) <= JAIL_R + Math.min(20, (S.loc.acc || 10) / 2);
+  if (!inside) { S.jailHold = null; return; }
+  S.jailHold ||= now();
+  if (now() - S.jailHold < JAIL_HOLD) return;
+  S.jailHold = null;
+  const at = now(), ev = { k: 'free', eid: rid(10), by: S.me, at, round: r.round };
+  pubMe({ frees: [...(S.players[S.me]?.frees || []).filter(f => f.round === r.round), { at, round: r.round }] });
+  queueSend(ev); pub('e', ev, false); onEvent(ev);
+}
 
 /* ---------- publishing ---------- */
 function pubMe(patch) {
@@ -477,8 +554,9 @@ function pubMe(patch) {
   pub('p/' + S.me, r, true);
 }
 function pubState(patch) {
-  const t = Math.max(now(), (S.room?.t || 0) + 1);
+  const t = Math.max(now(), (S.room?.t || 0) + 1), fresh = patch.round && S.room && patch.round !== S.room.round;
   S.room = { ...S.room, ...patch, t };
+  if (fresh) resetRound();   // the host starting a new round clears its own catches too
   pub('s', S.room, true);
   render();
 }
@@ -541,6 +619,29 @@ function shrinkAt(n) {   // 0 = starting size, 1 = final size
   let k = -1; for (let i = 0; i < t.reg.length && t.reg[i] <= n; i++) k = i;
   return Math.min(1, Math.max(0, k) / t.steps);
 }
+/* Moving zone: at each shrink the zone lands somewhere new inside the old one instead of staying centered.
+   The host works the spots out at the start (settings.mv: the zone's middle for each step). */
+const canMove = s => !!s && (s.shape === 'square' || !s.shape || s.shape === 'circle') && !MODES[s.mode]?.cps && !MODES[s.mode]?.jail;
+function stepAt(n) { const t = T(); return Math.round(shrinkAt(n) * t.steps); }
+function zoneMid(n) {   // the zone's middle at time n
+  const mv = S.room?.settings?.mv;
+  if (!mv || S.room.phase === 'lobby' || !S.room.settings.mz) return null;
+  return mv[Math.min(mv.length - 1, Math.max(0, stepAt(n)))];
+}
+function planMoves(s, c) {   // the zone drifts in a straight line toward a secret final spot, a bit further each shrink
+  if (!s.mz || !canMove(s)) return null;
+  const steps = T().steps, k = 111320, c0 = s.shape === 'square' && s.poly ? centroid(s.poly) : c;
+  let room;   // how far (m) the final zone can sit from the start and still fit inside it
+  if (s.shape === 'square' && s.poly) {
+    const cos = Math.cos(c0[0] * Math.PI / 180), P = s.poly.map(p => [(p[1] - c0[1]) * k * cos, (p[0] - c0[0]) * k]);
+    let rho = Infinity; for (let i = 0; i < P.length; i++) { const a = P[i], b = P[(i + 1) % P.length], L = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1; rho = Math.min(rho, Math.abs(a[0] * b[1] - a[1] * b[0]) / L); }
+    room = (1 - finF()) * rho;
+  } else room = s.r0 - Math.min(s.r1, s.r0);
+  const d = room * (.55 + .35 * Math.random()), a = Math.random() * 2 * Math.PI;
+  const dy = d * Math.cos(a) / k, dx = d * Math.sin(a) / (k * Math.cos(c0[0] * Math.PI / 180));
+  return Array.from({ length: steps + 1 }, (_, i) => [+(c0[0] + dy * i / steps).toFixed(6), +(c0[1] + dx * i / steps).toFixed(6)]);
+}
+const zoneC = n => zoneMid(n) || center();
 function radiusAt(n) { const s = S.room.settings; return s.r0 - (s.r0 - Math.min(s.r1, s.r0)) * shrinkAt(n); }
 function nextRadius(n) { const s = S.room.settings; if (S.room.phase === 'lobby') return Math.min(s.r1, s.r0); const x = nextPingAt(n); return radiusAt(x ?? n); }
 /* Square and drawn zones shrink toward their middle, keeping their shape. */
@@ -548,7 +649,12 @@ function scaleAt(n) { return 1 - (1 - finF()) * shrinkAt(n); }
 const finF = () => { const f = S.room.settings.fin ?? .5; return f > 0 ? f : .5; };
 /* A drawn final zone: the border morphs into it step by step. */
 const drawnFinal = () => { const s = S.room?.settings; return !!s && s.fin === -1 && (s.fpoly?.length || 0) >= 3 && isPoly(); };
-function zonePolyAt(n) { return drawnFinal() ? morphAt(shrinkAt(n)) : polyAt(scaleAt(n)); }
+function zonePolyAt(n) {
+  if (drawnFinal()) return morphAt(shrinkAt(n));
+  const pts = polyAt(scaleAt(n)), m = zoneMid(n); if (!m) return pts;
+  const c0 = centroid(S.room.settings.poly), dy = m[0] - c0[0], dx = m[1] - c0[1];
+  return pts.map(p => [p[0] + dy, p[1] + dx]);
+}
 function nextZonePoly(n) {
   if (S.room.phase === 'lobby') return drawnFinal() ? S.room.settings.fpoly : polyAt(finF());
   const x = nextPingAt(n); return zonePolyAt(x ?? n);
@@ -626,7 +732,7 @@ function polySize(pts) {
 function roleOf(id) {
   const r = S.room; if (!r) return 'r';
   const b = r.roles?.[id];
-  if (r.phase === 'lobby') return MODES[r.settings?.mode]?.assassin ? 'r' : (b || 'r');
+  if (r.phase === 'lobby') return MODES[r.settings?.mode]?.assassin || MODES[r.settings?.mode]?.killer ? 'r' : (b || 'r');
   if (!b) return mode().convert ? 'h' : 'x';            // joined after the start
   if (b === 'r' && S.caught[id]) return mode().convert ? 'h' : 'x';
   return b;
@@ -689,6 +795,14 @@ function outcome() {
     if (clock() >= T().end) return { winner: 'a', at: T().end, timeUp: true };
     return null;
   }
+  if (isKM()) {
+    const lastAt = Math.max(r.startAt, ...Object.values(S.caught).map(c => c.at));
+    const alive = id => !S.caught[id] && !r.kicked?.[id], ks = r.killers.filter(alive).length, inn = Object.keys(r.roles || {}).filter(id => !isKiller(id) && alive(id)).length;
+    if (!ks) return { winner: 'r', at: lastAt };
+    if (inn <= ks) return { winner: 'h', at: lastAt };
+    if (clock() >= T().end) return { winner: 'r', at: T().end, timeUp: true };
+    return null;
+  }
   if (mode().cps) {
     const total = (r.settings.cps || []).length, got = Object.values(S.cpd);
     if (total && got.length >= total) return { winner: 'r', at: Math.max(...got.map(c => c.at)) };
@@ -736,6 +850,9 @@ function usePower(k) {
     if (n < t.hunt) return toast('Blackout unlocks when the head start ends');
     const ev = { k: 'blackout', eid: rid(10), by: S.me, at: n, round: rd };
     pwSpend('blackout'); pub('e', ev, false); onEvent(ev);
+  } else if (k === 'trap') {
+    S.picking = { k: 'trap', until: now() + 30000 };
+    toast('Tap the map where you want to hide your trap');
   } else if (k === 'quick') {
     if (n < t.hunt) return toast('Quick ping unlocks when the head start ends');
     const i = pingIdx(n) + 1, next = t.pings[i];
@@ -747,6 +864,37 @@ function usePower(k) {
     pwSpend('quick', { qp: [...mine, { i, tm, round: rd, at: n }] }); pub('e', ev, false); onEvent(ev);
   }
   render();
+}
+function placeTrap(pt) {
+  S.picking = null;
+  if (outside(pt)) return toast('Put the trap inside the zone');
+  const rd = S.room.round, mine = (S.players[S.me]?.traps || []).filter(x => x.round === rd);
+  pwSpend('trap', { traps: [...mine, { id: rid(6), pos: pt, round: rd, at: now() }] });
+  toast('Trap hidden. You\u2019ll hear about it when a runner walks into it.'); say('Trap set.');
+  render();
+}
+const trippedIds = () => { const rd = S.room.round, out = new Set(); for (const p of Object.values(S.players)) for (const x of p.trips || []) if (x.round === rd) out.add(x.id); return out; };
+function liveTraps() {   // [{id, pos, owner}] not sprung yet this round
+  const rd = S.room?.round, used = trippedIds(), out = [];
+  for (const p of Object.values(S.players)) for (const x of p.traps || []) if (x.round === rd && !used.has(x.id)) out.push({ ...x, owner: p.id });
+  return out;
+}
+function checkTraps() {   // runs on the runner's phone: did I just walk into one?
+  if (!S.loc || roleOf(S.me) !== 'r' || isAsn() || mode().killer) return;
+  const here = [S.loc.lat, S.loc.lng], rd = S.room.round;
+  for (const x of liveTraps()) {
+    if (roleOf(x.owner) !== 'h' || dist(here, x.pos) > TRAP_R + Math.min(15, (S.loc.acc || 10) / 2)) continue;
+    const mine = (S.players[S.me]?.trips || []).filter(y => y.round === rd);
+    pubMe({ trips: [...mine, { id: x.id, round: rd, at: now() }], pl: here, plr: rd, pt: now(), pr: rd, pgk: null, pfk: null, p2k: null });
+    const ev = { k: 'trap', eid: rid(10), by: S.me, owner: x.owner, id: x.id, at: now(), round: rd };
+    pub('e', ev, false); onEvent(ev);
+    return;
+  }
+}
+function onTrap(m) {
+  if (now() - m.at > 30000) return;
+  if (m.by === S.me) { toast('You walked into a hidden trap! The hunters just saw where you are.', 'h'); sfx('warn'); say('Trap! The hunters just saw where you are.'); }
+  else if (roleOf(S.me) === 'h') { toast(`${nameOf(m.by)} walked into ${m.owner === S.me ? 'your' : nameOf(m.owner) + '\u2019s'} trap! Their spot is on your map.`, 'h'); sfx('radar'); say(`${nameOf(m.by)} walked into a trap.`); }
 }
 function placeDecoy(pt) {
   const n = clock(), t = T(), kNext = n < t.hunt ? 0 : pingIdx(n) + 1;
@@ -774,7 +922,7 @@ function inRange(id) {   // checked only when you confirm, and without saying ho
 const center = () => isPoly() ? centroid(S.room.settings.poly) : (S.room?.settings?.center || (S.loc ? [S.loc.lat, S.loc.lng] : null));
 const outside = pos => {
   if (isPoly()) return !inPoly(pos, zonePolyAt(clock()));
-  const c = center(); return !!c && dist(pos, c) > radiusAt(clock());
+  const n = clock(), c = zoneC(n); return !!c && dist(pos, c) > radiusAt(n);
 };
 
 /* What can I see of player p right now? */
@@ -782,8 +930,14 @@ function seen(p) {
   const r = S.room, n = clock(), rn = now();
   if (p.id === S.me) return S.loc ? { kind: 'me', pos: [S.loc.lat, S.loc.lng] } : null;
   const live = p.loc && fresh(p) ? [p.loc.lat, p.loc.lng] : null;
-  const my = roleOf(S.me), their = roleOf(p.id);
+  let my = roleOf(S.me); const their = roleOf(p.id);
+  if (r && mode().jail && my === 'x' && r.roles?.[S.me] === 'r' && !outcome()) my = 'r';   // in jail: you still only see what a runner sees
   if (!r || r.phase === 'lobby' || outcome() || my === 'x') return live && { kind: 'live', pos: live };
+  if (isKM()) {   // Hidden killer: everyone is pinged to everyone
+    if (their === 'x' || n < T().hunt) return null;
+    if (live && (r.settings.live || outside(live))) return { kind: 'live', pos: live, out: !r.settings.live };
+    return p.pr === r.round && p.pl ? { kind: 'ping', pos: p.pl, age: rn - p.pt, fog: 0, ghost: false, pos2: null } : null;
+  }
   if (their === 'x') return null;
   if (S.scoutUntil > rn && my === 'r' && live && (isAsn() ? p.id === hunterOf(S.me) : their === 'h')) return { kind: 'live', pos: live, scout: true };
   if (isAsn()) {
@@ -794,6 +948,7 @@ function seen(p) {
   if (my === their) return my === 'r' && mode().squads && squadOf(p.id) !== squadOf(S.me) ? null : live && { kind: 'live', pos: live };
   if (n < T().hunt) return null;
   if (my === 'h' && live && outside(live)) return { kind: 'live', pos: live, out: true };
+  if (r.settings.live && live && (my === 'h' || (my === 'r' && mode().twoWay))) return { kind: 'live', pos: live };   // live tracking
   if ((my === 'h') || (my === 'r' && mode().twoWay)) {
     if (p.pr === r.round && p.pl) return { kind: 'ping', pos: p.pl, age: rn - p.pt, fog: their === 'r' ? Math.max(mode().fog || 0, p.pfk === p.pk ? SMOKE_R : 0) : 0, ghost: p.pgk != null && p.pgk === p.pk, pos2: their === 'r' && p.p2k === p.pk ? p.p2 : null };
   }
@@ -1054,10 +1209,12 @@ map.on('click', e => {
   const pt = [+e.latlng.lat.toFixed(6), +e.latlng.lng.toFixed(6)];
   if (S.view === 'edit') {
     if (S.editShape === 'draw' || S.editShape === 'final') { S.draft.push(pt); render(); }
+    if (S.editShape === 'jail') { S.draft = [pt]; render(); return; }
     if (S.editShape === 'cps') { if (S.draft.length >= CP_MAX) toast(`Up to ${CP_MAX} checkpoints`); else { S.draft.push(pt); render(); } }
     return;
   }
   if (S.view === 'game' && S.picking?.k === 'decoy') return placeDecoy(pt);
+  if (S.view === 'game' && S.picking?.k === 'trap') return placeTrap(pt);
   if (S.view === 'lobby' && isHost()) { if (isPoly()) toast('Tap Edit border to change the zone'); else setSetting('center', pt); }
 });
 
@@ -1076,18 +1233,18 @@ function openEditor(shape, pts, follow = false) {
 }
 function closeEditor() { S.editing = false; edLine.remove(); edMk.forEach(m => m.remove()); edMk = []; render(); }
 function drawEdit() {
-  const d = S.draft, cps = S.editShape === 'cps', fin = S.editShape === 'final', draw = S.editShape === 'draw' || cps || fin;
+  const d = S.draft, jl = S.editShape === 'jail', cps = S.editShape === 'cps' || jl, fin = S.editShape === 'final', draw = S.editShape === 'draw' || cps || fin;
   if (cps) edLine.remove(); else edLine.setLatLngs(d).addTo(map);
   if (edMk.length !== d.length) {
     edMk.forEach(m => m.remove());
     edMk = d.map((p, i) => {
-      const m = L.marker(p, { draggable: true, keyboard: false, icon: L.divIcon({ className: cps ? 'vtx cpv' : 'vtx', html: `<i>${cps ? i + 1 : ''}</i>`, iconSize: [30, 30], iconAnchor: [15, 15] }) }).addTo(map);
+      const m = L.marker(p, { draggable: true, keyboard: false, icon: L.divIcon({ className: cps ? 'vtx cpv' : 'vtx', html: `<i>${jl ? 'J' : cps ? i + 1 : ''}</i>`, iconSize: [30, 30], iconAnchor: [15, 15] }) }).addTo(map);
       m.on('drag', e => { S.sqFollow = false; const ll = e.target.getLatLng(); S.draft[i] = [+ll.lat.toFixed(6), +ll.lng.toFixed(6)]; edLine.setLatLngs(S.draft); });
       return m;
     });
   } else edMk.forEach((m, i) => m.setLatLng(d[i]));
-  $('#e-title').textContent = cps ? 'Place checkpoints' : fin ? 'Draw the final zone' : draw ? 'Draw your border' : 'Adjust your square';
-  $('#e-hint').textContent = fin
+  $('#e-title').textContent = jl ? 'Place the jail' : cps ? 'Place checkpoints' : fin ? 'Draw the final zone' : draw ? 'Draw your border' : 'Adjust your square';
+  $('#e-hint').textContent = jl ? (d.length ? 'Drag the jail to move it, or tap somewhere else. Pick a spot inside the zone that everyone can reach.' : 'Tap the map where the jail should be. Caught runners wait there.') : fin
     ? (d.length < 3 ? `Tap inside the yellow border to drop corners where the game should end up (${d.length} so far, need at least 3).` : `${d.length} corners. Drag them to where the zone should finish, or Clear and tap your own. Keep it inside the border.`)
     : cps
     ? (d.length ? `${d.length} checkpoint${d.length === 1 ? '' : 's'}. Tap to add more (3 to 6 works well), drag to move. Keep them inside the zone.` : 'Tap the map to drop checkpoints inside your zone. Runners have to reach every one.')
@@ -1095,7 +1252,7 @@ function drawEdit() {
     ? (d.length < 3 ? `Tap the map to drop corners around your play area (${d.length} so far, need at least 3).` : `${d.length} corners. Tap to add more, or drag any corner to move it.`)
     : S.sqFollow ? 'Turn the map with the slider so the streets run straight up. The square turns with it. Then drag corners to fine-tune.'
     : 'Drag the corners to line the border up with streets, fences or paths.';
-  $('#e-undo').hidden = !draw; $('#e-clear').hidden = !draw;
+  $('#e-undo').hidden = !draw || jl; $('#e-clear').hidden = !draw || jl;
   $('#e-undo').disabled = !d.length; $('#e-clear').disabled = !d.length;
   $('#e-save').disabled = d.length < (cps ? 1 : 3);
 }
@@ -1106,10 +1263,10 @@ function circlePts(c, r) {
 }
 function drawZone() {
   const r = S.room, c = r && center();
-  if (!c || S.view === 'home' || S.view === 'wait' || (S.view === 'edit' && S.editShape !== 'cps' && S.editShape !== 'final')) { zoneKey = ''; zoneMask.setLatLngs([]); zoneNow.remove(); zoneNext.remove(); zonePolyNow.remove(); zonePolyNext.remove(); return; }
+  if (!c || S.view === 'home' || S.view === 'wait' || (S.view === 'edit' && S.editShape !== 'cps' && S.editShape !== 'final' && S.editShape !== 'jail')) { zoneKey = ''; zoneMask.setLatLngs([]); zoneNow.remove(); zoneNext.remove(); zonePolyNow.remove(); zonePolyNext.remove(); return; }
   const world = [[85, -180], [85, 180], [-85, 180], [-85, -180]], n = S.replay ? S.room.startAt + S.replay.t : clock();
   if (zooming) return;   // redrawing mid-pinch makes the zone jump; it's redrawn when the zoom ends
-  const key = [S.view, isPoly() ? JSON.stringify(zonePolyAt(n)) + '|' + JSON.stringify(nextZonePoly(n)) : c.join() + '|' + radiusAt(n) + '|' + nextRadius(n), r.phase, !!outcome(), S.editShape].join('|');
+  const key = [S.view, isPoly() ? JSON.stringify(zonePolyAt(n)) + '|' + JSON.stringify(nextZonePoly(n)) : zoneC(n).join() + '|' + radiusAt(n) + '|' + nextRadius(n) + '|' + zoneC(nextPingAt(n) ?? n).join(), r.phase, !!outcome(), S.editShape].join('|');
   if (key === zoneKey) return;
   zoneKey = key;
   if (isPoly()) {
@@ -1123,9 +1280,10 @@ function drawZone() {
   }
   zonePolyNow.remove(); zonePolyNext.remove();
   const rad = radiusAt(n), nx = r.phase === 'lobby' ? Math.min(r.settings.r1, r.settings.r0) : nextRadius(n);
-  zoneMask.setLatLngs([world, circlePts(c, rad)]);
-  zoneNow.setLatLng(c).setRadius(rad).addTo(map);
-  if (nx < rad - 1 && !outcome()) zoneNext.setLatLng(c).setRadius(nx).addTo(map); else zoneNext.remove();
+  const cn = zoneC(n), cx = r.phase === 'lobby' ? c : zoneC(nextPingAt(n) ?? n);
+  zoneMask.setLatLngs([world, circlePts(cn, rad)]);
+  zoneNow.setLatLng(cn).setRadius(rad).addTo(map);
+  if (nx < rad - 1 && !outcome()) zoneNext.setLatLng(cx).setRadius(nx).addTo(map); else zoneNext.remove();
 }
 function drawPlayers() {
   const show = !S.replay && (S.view === 'lobby' || S.view === 'edit' || S.view === 'game' || S.view === 'over');
@@ -1153,6 +1311,39 @@ function drawPlayers() {
   }
   for (const id of Object.keys(S.mk)) if (!keep.has(id)) { S.mk[id].remove(); delete S.mk[id]; }
   for (const id of Object.keys(fogs)) if (!keep.has(id)) { fogs[id].remove(); delete fogs[id]; }
+}
+let jailMk = null, jailCirc = null;
+const sceneMk = {};
+function drawJail() {
+  const show = S.room && mode().jail && ['lobby', 'game', 'over'].includes(S.view) && !S.replay, pos = show && jailPos();
+  if (!pos) { jailMk?.remove(); jailCirc?.remove(); jailMk = jailCirc = null; }
+  else {
+    const n = S.room.phase === 'lobby' ? 0 : initialRunners().filter(id => S.caught[id]).length;
+    const html = `<div class="jail">${ico('i-jail')}<span class="plabel">Jail${n ? ' \u00b7 ' + n + ' inside' : ''}</span></div>`;
+    if (!jailMk) { jailMk = L.marker(pos, { icon: L.divIcon({ className: 'pinw', html, iconSize: [32, 32], iconAnchor: [16, 16] }), keyboard: false, interactive: false, zIndexOffset: -150 }).addTo(map); jailMk._h = html; jailCirc = L.circle(pos, { radius: JAIL_R, color: '#ff4f2b', weight: 2, dashArray: '4 5', fillOpacity: .08, interactive: false }).addTo(map); }
+    jailMk.setLatLng(pos); jailCirc.setLatLng(pos);
+    if (jailMk._h !== html) { jailMk.setIcon(L.divIcon({ className: 'pinw', html, iconSize: [32, 32], iconAnchor: [16, 16] })); jailMk._h = html; }
+  }
+  // Hidden killer: where each takedown happened
+  const keep = new Set();
+  if (S.room && isKM() && ['game', 'over'].includes(S.view) && !S.replay) {
+    const t = T();
+    for (const [id, c] of Object.entries(S.caught)) {
+      if (c.how !== 'kill' || !c.pos) continue;
+      keep.add(id);
+      if (!sceneMk[id]) sceneMk[id] = L.marker(c.pos, { icon: L.divIcon({ className: 'pinw', html: `<div class="rpx">\u2715<span class="plabel">${esc(nameOf(id))} \u00b7 ${fmt(gt(c.at) - t.hunt)}</span></div>`, iconSize: [28, 28], iconAnchor: [14, 14] }), keyboard: false, interactive: false }).addTo(map);
+    }
+  }
+  for (const id of Object.keys(sceneMk)) if (!keep.has(id)) { sceneMk[id].remove(); delete sceneMk[id]; }
+}
+const trapMk = {};
+function drawTraps() {
+  const show = S.view === 'game' && roleOf(S.me) === 'h' && !S.replay, list = show ? liveTraps() : [], keep = new Set();
+  for (const x of list) {
+    keep.add(x.id);
+    if (!trapMk[x.id]) trapMk[x.id] = L.marker(x.pos, { icon: L.divIcon({ className: 'pinw', html: `<div class="trap">${ico('i-trap')}<span class="plabel">${esc(x.owner === S.me ? 'Your trap' : nameOf(x.owner) + '\u2019s trap')}</span></div>`, iconSize: [26, 26], iconAnchor: [13, 13] }), keyboard: false, interactive: false, zIndexOffset: -200 }).addTo(map);
+  }
+  for (const id of Object.keys(trapMk)) if (!keep.has(id)) { trapMk[id].remove(); delete trapMk[id]; }
 }
 const cpMk = [];
 function drawCps() {
@@ -1184,7 +1375,7 @@ function fitZone() {
   const h = map.getSize().y;
   const bottom = S.view === 'game' ? 200 : (S.view === 'lobby' || S.view === 'over') ? Math.round(h * .66) + 10 : 40;
   const top = S.view === 'game' ? 90 : 20;
-  fitPts(isPoly() ? zonePolyAt(clock()) : circlePts(c, radiusAt(clock())), top, bottom);
+  fitPts(isPoly() ? zonePolyAt(clock()) : circlePts(zoneC(clock()), radiusAt(clock())), top, bottom);
 }
 
 /* ---------- replay ---------- */
@@ -1282,7 +1473,7 @@ function draw() {
   $('#replay').hidden = !S.replay;
   if (S.replay) drawReplay();
   if (S.pocket && v === 'game') return;   // battery: the screen is black, skip the map
-  drawZone(); drawPlayers(); drawCps(); syncCompass();
+  drawZone(); drawPlayers(); drawCps(); drawTraps(); drawJail(); syncCompass();
 }
 function drawHome() {
   $('#h-emoji').innerHTML = S.emoji ? `<span class="em">${esc(S.emoji)}</span>` : esc(initials(S.name || '?'));
@@ -1363,7 +1554,7 @@ function drawLobby() {
   $('#l-mname').textContent = (MODES[s.mode] || MODES.pack).name;
   $('#l-msettings').lastChild.textContent = host ? 'Match settings' : 'View rules';
   const ncp = (s.cps || []).length;
-  const extras = [s.frenzy && 'Frenzy', s.range && `Catch ${mLabel(s.range)}`, M.squads && `${nsq()} squads`, M.cps && `${ncp} checkpoint${ncp === 1 ? '' : 's'}`].filter(Boolean).join(' \u00b7 ') || 'None';
+  const extras = [s.live && 'Live tracking', s.mz && 'Moving zone', s.frenzy && 'Frenzy', s.range && `Catch ${mLabel(s.range)}`, M.squads && `${nsq()} squads`, M.cps && `${ncp} checkpoint${ncp === 1 ? '' : 's'}`].filter(Boolean).join(' \u00b7 ') || 'None';
   const tiles = [['Head start', s.head + ' min', 'time'], ['Pings every', s.ping + ' min', 'time'], ['Length', s.dur + ' min', 'time'], [...zoneSummary(s), 'zone'],
     ['Power-ups', pw.on ? pw.uses + (pw.uses === 1 ? ' use each' : ' uses each') : 'Off', 'powers'], ['Extras', extras, 'extras']];
   const sum = tiles.map(([k, v, tab]) => `<button class="st" data-tab="${tab}"><small>${k}</small><b>${esc(v)}</b></button>`).join('');
@@ -1378,7 +1569,7 @@ function drawLobby() {
     const rdy = p.id === r.host ? '' : p.ready === r.round ? '<b class="ok">\u2713 Ready</b>' : '<span class="warn-t">Not ready</span>';
     const gps = !p.loc ? '<span class="bad">no location yet</span>' : p.loc.acc > 40 ? `<span class="warn-t">weak GPS (\u00b1${mLabel(p.loc.acc).replace(' ', '\u00a0')})</span>` : `GPS\u00a0\u00b1${p.loc.acc ? mLabel(p.loc.acc).replace(' ', '\u00a0') : '?'}`;
     const status = `<span>${rdy}${rdy ? ' \u00b7 ' : ''}${gps}</span>`;
-    let chip = M.assassin ? '<span class="chip asn">Assassin</span>'
+    let chip = M.assassin || M.killer ? `<span class="chip asn">${M.killer ? 'Secret role' : 'Assassin'}</span>`
       : `<div class="seg2" role="group" aria-label="Role for ${esc(p.name)}">${['h', 'r'].map(x => `<button class="${role === x ? 'on ' + x : ''}" data-role="${esc(p.id)}" data-to="${x}" ${host ? '' : 'disabled'} aria-pressed="${role === x}">${x === 'h' ? 'Hunter' : 'Runner'}</button>`).join('')}</div>`;
     if (role === 'r' && M.squads) {
       const n = squadOf(p.id);
@@ -1387,13 +1578,13 @@ function drawLobby() {
     return playerRow(p, status).replace('</li>', `<div class="chips">${chip}</div></li>`);
   }).join('');
   $('#l-even').hidden = !host || !M.squads;
-  $('#l-shuffle').hidden = !host || !!M.assassin;
+  $('#l-shuffle').hidden = !host || !!M.assassin || !!M.killer;
   $('#l-lock').hidden = !host; $('#l-lock').textContent = r.locked ? 'Unlock' : 'Lock';
   $('#l-locked').hidden = !r.locked;
   $('#l-sqtip').hidden = !M.squads;
   // your powers
-  $('#l-loadrow').hidden = !pw.on;
-  if (pw.on) {
+  $('#l-loadrow').hidden = !pw.on || !!M.killer;
+  if (pw.on && !M.killer) {
     const picks = (M.assassin ? ['a'] : ['r', 'h']).flatMap(sd => loadoutFor(sd).pick);
     const ch = picks.map(k => `<span class="pc ${POWERS[k].side}">${ico(POW_IC[k])}${POWERS[k].name}</span>`).join('') || '<span class="mut">None allowed this round</span>';
     if ($('#l-pchips')._h !== ch) { $('#l-pchips').innerHTML = ch; $('#l-pchips')._h = ch; }
@@ -1419,6 +1610,7 @@ const SHAPE_SVG = {
   square: '<svg class="ico big" viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="17" height="17" rx="1.5" fill="none" stroke="currentColor" stroke-width="2.2"/></svg>',
   draw: '<svg class="ico big" viewBox="0 0 24 24"><path d="M4 8l7-4.5 9 5.5-3 11-10-2.5z" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"/><g fill="currentColor"><circle cx="4" cy="8" r="2"/><circle cx="11" cy="3.5" r="2"/><circle cx="20" cy="9" r="2"/><circle cx="17" cy="20" r="2"/><circle cx="7" cy="17.5" r="2"/></g></svg>',
 };
+const M_killer_note = s => MODES[s.mode]?.killer ? '<p class="sdesc">Power-ups aren\u2019t used in Hidden killer.</p>' : '';
 function drawSettings() {
   const r = S.room, s = r.settings, host = isHost(), dis = host ? '' : 'disabled', pw = pwSet(), shape = s.shape || 'circle';
   $('#s-title').textContent = host ? 'Match settings' : 'Match rules';
@@ -1437,11 +1629,13 @@ function drawSettings() {
     lbl('Hunt length') + seg('dur', OPTS[2].vals, s.dur, x => x, 'min') +
     lbl('Final frenzy') + sw('frenzy', s.frenzy, 'Last 5 minutes go wild', 'Pings every 30 seconds and the zone jumps to its final size'));
   put('#s-zone', `<h3 class="shd">Zone</h3>` + lbl('Shape') + `<div class="shapes">${SHAPES.map(([k, l]) => `<button class="shp ${shape === k ? 'on' : ''}" data-set="shape" data-val="${k}" ${dis}>${SHAPE_SVG[k]}<b>${l}</b></button>`).join('')}</div>` +
-    OPTS.filter(o => ['r0', 'r1', 'sq', 'fin'].includes(o.k) && o.shapes.includes(shape)).map(o => lbl(o.label) + seg(o.k, o.vals, s[o.k] ?? DEFAULTS[o.k], o.lab || mLabel)).join(''));
-  put('#s-extras', `<h3 class="shd">Extras</h3>` + lbl('Catch range') + `<p class="sdesc">A catch only counts if the two phones are this close.</p>` + seg('range', [0, 20, 35, 50], s.range | 0, x => x ? mLabel(x) : 'Off'));
+    OPTS.filter(o => ['r0', 'r1', 'sq', 'fin'].includes(o.k) && o.shapes.includes(shape)).map(o => lbl(o.label) + seg(o.k, o.vals, s[o.k] ?? DEFAULTS[o.k], o.lab || mLabel)).join('') +
+    lbl('Moving zone') + (canMove(s) ? sw('mz', s.mz, 'Zone moves as it shrinks', 'Each shrink lands somewhere new inside the old border, not in the middle. The dashed line shows where it\u2019s heading.')
+      : `<p class="sdesc">${mode().cps ? 'Not available in Checkpoints mode.' : 'Works with circle and square zones, not drawn borders.'}</p>`));
+  put('#s-extras', `<h3 class="shd">Extras</h3>` + lbl('Live tracking') + sw('live', s.live, 'Hunters see runners live', 'After the head start, hunters see every runner all the time instead of only at pings. Best for small areas like a park. Pings still shrink the zone, and ping-based powers are switched off.') + lbl('Catch range') + `<p class="sdesc">A catch only counts if the two phones are this close.</p>` + seg('range', [0, 20, 35, 50], s.range | 0, x => x ? mLabel(x) : 'Off'));
   put('#s-powers', `<h3 class="shd">Power-ups</h3>` + sw('pw.on', pw.on, 'Use power-ups this round', 'Players each pick 2 of the allowed ones') +
-    (pw.on ? ['r', 'h'].map(sd => lbl(sd === 'r' ? 'Runner powers allowed' : 'Hunter powers allowed') + `<div class="pgrid">${Object.keys(POWERS).filter(k => POWERS[k].side === sd).map(k => powCard(k, !!pw[k], `data-set="pw.${k}" data-val="toggle" ${dis}`)).join('')}</div>`).join('') +
-      lbl('Uses of each power') + seg('pw.uses', [1, 2, 3], pw.uses) : ''));
+    (M_killer_note(s) + (pw.on ? (s.live ? `<p class="sdesc">Live tracking is on, so only Scout and Blackout can be used.</p>` : '') + ['r', 'h'].map(sd => lbl(sd === 'r' ? 'Runner powers allowed' : 'Hunter powers allowed') + `<div class="pgrid">${Object.keys(POWERS).filter(k => POWERS[k].side === sd).map(k => powCard(k, !!pw[k], `data-set="pw.${k}" data-val="toggle" ${dis}`)).join('')}</div>`).join('') +
+      lbl('Uses of each power') + seg('pw.uses', [1, 2, 3], pw.uses) : '')));
   // zone + checkpoints rows
   const poly = shape !== 'circle';
   $('#l-zlabel').textContent = poly ? 'Zone border' : 'Zone center';
@@ -1454,6 +1648,8 @@ function drawSettings() {
   $('#l-editzone').textContent = isPoly() ? 'Edit border' : 'Draw border';
   $('#l-editfinal').hidden = !host || !poly || s.fin !== -1;
   $('#l-cprow').hidden = !mode().cps;
+  $('#l-jailrow').hidden = !mode().jail; $('#l-jailedit').hidden = !host;
+  $('#l-jailinfo').textContent = s.jail ? (host ? 'Placed. Tap Place jail to move it.' : 'Placed by the host') : 'In the middle of the zone unless the host places it';
   const ncp = (s.cps || []).length;
   $('#l-cpinfo').textContent = ncp ? `${ncp} placed` : (host ? 'None yet. Tap Place checkpoints.' : 'The host is placing them');
   $('#l-cpedit').hidden = !host;
@@ -1466,6 +1662,8 @@ function drawGame() {
   roleEl.className = 'role ' + my + (mySq != null ? ' t' + mySq : '');
   if (isAsn()) { const tg = targetOf(S.me); roleEl.className = 'role ' + (my === 'r' ? 'h asn' : 'x'); roleEl.innerHTML = my === 'r' ? `<small>Your target</small>${esc(tg ? nameOf(tg) : 'Nobody')}` : '<small>You are</small>Out'; }
   else roleEl.innerHTML = `<small>${mySq != null ? esc(sqName(mySq)) : 'You are'}</small>${my === 'h' ? 'Hunter' : my === 'r' ? 'Runner' : 'Out'}`;
+  if (isKM()) { const k = isKiller(S.me); roleEl.className = 'role ' + (my === 'x' ? 'x' : k ? 'h' : 'r'); roleEl.innerHTML = my === 'x' ? '<small>You are</small>Out' : k ? '<small>Secret role</small>Killer' : '<small>You are</small>Innocent'; }
+  if (M.jail && my === 'x' && r.roles?.[S.me] === 'r') roleEl.innerHTML = '<small>You are</small>In jail';
   const pre = n < t.hunt;
   // 3-2-1 countdown overlay
   const cd = t.start - n, cEl = $('#count');
@@ -1479,7 +1677,8 @@ function drawGame() {
     setTimeout(render, 150);   // redraw quickly while the countdown is up
     const cn = $('#count-n'), ct = String(cd > 0 ? c : 'Go!');
     if (cn.textContent !== ct) { cn.textContent = ct; cn.classList.remove('pop'); void cn.offsetWidth; cn.classList.add('pop'); }
-    $('#count-s').textContent = isAsn() ? (my === 'r' ? `Your target is ${nameOf(targetOf(S.me))}. Someone is hunting you too.` : '') : my === 'h' ? 'You\u2019re a hunter. Stay put during the head start.' : my === 'r' ? 'You\u2019re a runner. Get ready to run.' : '';
+    if (isKM()) { const mates = r.killers.filter(id => id !== S.me).map(nameOf); $('#count-s').textContent = isKiller(S.me) ? `You\u2019re the killer${mates.length ? ' with ' + mates.join(', ') : ''}. Tag people when nobody\u2019s looking.` : 'One of you is the killer. Stay alert.'; }
+    else $('#count-s').textContent = isAsn() ? (my === 'r' ? `Your target is ${nameOf(targetOf(S.me))}. Someone is hunting you too.` : '') : my === 'h' ? 'You\u2019re a hunter. Stay put during the head start.' : my === 'r' ? 'You\u2019re a runner. Get ready to run.' : '';
   }
   const blind = S.blackUntil > rn && my !== 'x';
   $('#black').hidden = !blind;
@@ -1499,8 +1698,8 @@ function drawGame() {
   const left = runners.filter(id => !S.caught[id]).length;
   const hunters = gamePlayers().filter(p => roleOf(p.id) === 'h').length;
   $('#g-runners').textContent = left; $('#g-hunters').textContent = hunters;
-  $('#g-rlab').innerHTML = M.assassin ? 'players<br>left' : 'runners<br>left';
-  $('#g-htile').hidden = !!M.assassin;
+  $('#g-rlab').innerHTML = M.assassin || M.killer ? 'players<br>left' : M.jail ? 'runners<br>free' : 'runners<br>left';
+  $('#g-htile').hidden = !!M.assassin || !!M.killer;
   $('.tally2').hidden = !M.squads && !M.cps;
   const trayH = $('.tray').offsetHeight; if (trayH) $('.mapbtns').style.bottom = (trayH + 12) + 'px';
   const sqEl = $('#g-squads');
@@ -1518,11 +1717,11 @@ function drawGame() {
   cpEl.hidden = !M.cps;
   if (M.cps) cpEl.textContent = `Checkpoints ${Object.keys(S.cpd).length}/${(r.settings.cps || []).length}`;
   // power-ups
-  const pw = pwSet(), mine = pw.on && my !== 'x' ? loadoutFor(M.assassin ? 'a' : my).pick : [];
+  const pw = pwSet(), mine = pw.on && my !== 'x' && !M.killer ? loadoutFor(M.assassin ? 'a' : my).pick : [];
   const meRec = S.players[S.me] || {}, kNext = pre ? 0 : pingIdx(n) + 1;
   const pwHtml = mine.map(k => {
     const left = pwLeft(k);
-    const armed = (k === 'ghost' && meRec.gr === r.round && meRec.gk === kNext) || (k === 'decoy' && meRec.dr === r.round && meRec.dk === kNext) || (k === 'decoy' && S.picking) || (k === 'sniff' && S.sniffUntil > rn)
+    const armed = (k === 'ghost' && meRec.gr === r.round && meRec.gk === kNext) || (k === 'decoy' && meRec.dr === r.round && meRec.dk === kNext) || (k === 'decoy' && S.picking?.k === 'decoy') || (k === 'trap' && S.picking?.k === 'trap') || (k === 'sniff' && S.sniffUntil > rn)
       || (k === 'smoke' && meRec.sr === r.round && meRec.sk === kNext) || (k === 'double' && meRec.wr === r.round && meRec.wk === kNext) || (k === 'scout' && S.scoutUntil > rn);
     const locked = n < t.start || isPaused() || (['radar', 'sniff', 'blackout', 'quick'].includes(k) && pre);
     return `<button class="pwb ${POWERS[k].side}${armed ? ' armed' : ''}" data-pw="${k}" ${left <= 0 || locked || armed ? 'disabled' : ''}><span class="pi">${ico(POW_IC[k])}</span><span class="pt"><b>${POWERS[k].name}</b><span>${armed ? 'Active' : left > 0 ? left + ' left' : 'Used'}</span></span></button>`;
@@ -1534,7 +1733,7 @@ function drawGame() {
   let alert = null, cls = '';
   const holdI = Object.keys(S.hold)[0];
   if (S.locErr) { alert = S.locErr; cls = 'info'; }
-  else if (S.picking) { alert = 'Tap the map where you want your decoy ping to show.'; cls = 'info'; }
+  else if (S.picking) { alert = S.picking.k === 'trap' ? 'Tap the map where you want to hide your trap.' : 'Tap the map where you want your decoy ping to show.'; cls = 'info'; }
   else if (holdI != null) { alert = `Capturing checkpoint ${+holdI + 1}\u2026 stay here ${Math.max(0, Math.ceil((CP_HOLD - (rn - S.hold[holdI])) / 1000))} s`; cls = 'info'; }
   else if (S.scoutUntil > rn) { alert = `Scout: ${isAsn() ? 'your hunter is' : 'hunters are'} on your map for ${Math.ceil((S.scoutUntil - rn) / 1000)} s.`; cls = 'info'; }
   else if (S.sniffUntil > rn) {
@@ -1550,6 +1749,14 @@ function drawGame() {
   } else if (!alert && pre) {
     alert = isAsn() ? (my === 'r' ? `Head start: spread out. Your target is ${nameOf(targetOf(S.me))}, and someone has you as theirs.` : null) : my === 'h' ? 'Stay where you are and let the runners get away.' : my === 'r' ? 'Run! Get away from the hunters and find a hiding spot.' : null; cls = 'info';
   }
+  if (isKM() && pre && cls === 'info' && !S.locErr) alert = isKiller(S.me) ? 'Spread out. Nobody knows you\u2019re the killer.' : 'Spread out. One of you is the killer.';
+  if (M.jail && !S.locErr && !pre) {
+    const jailedMe = my === 'x' && r.roles?.[S.me] === 'r', nj = initialRunners().filter(id => S.caught[id]).length;
+    if (jailedMe) { alert = 'You\u2019re in jail. Walk to the jail on your map and wait for a teammate to break you out.'; cls = 'info'; }
+    else if (S.jailHold && my === 'r') { alert = `Breaking everyone out\u2026 stay ${Math.max(0, Math.ceil((JAIL_HOLD - (rn - S.jailHold)) / 1000))} s`; cls = 'info'; }
+    else if (!alert && my === 'r' && S.freed[S.me] && rn - S.freed[S.me] < JAIL_SAFE) { alert = `You\u2019re free and safe for ${Math.ceil((JAIL_SAFE - (rn - S.freed[S.me])) / 1000)} s. Run!`; cls = 'info'; }
+    else if (!alert && my === 'r' && nj) { alert = `${nj} in jail. Reach the jail to break ${nj === 1 ? 'them' : 'everyone'} out.`; cls = 'info'; }
+  }
   const al = $('#g-alert'); al.hidden = !alert; al.textContent = alert || ''; al.className = 'alert ' + cls;
 
   const btn = $('#g-catch');
@@ -1558,6 +1765,7 @@ function drawGame() {
   btn.className = 'btn big ' + (my === 'h' ? 'hunt' : 'run');
   btn.textContent = isAsn() ? 'Report a catch' : my === 'h' ? 'I caught someone' : 'I got caught';
   if (isAsn()) btn.className = 'btn big hunt';
+  if (isKM()) { btn.className = 'btn big hunt'; btn.textContent = 'Accuse or report'; }
 
   $('#g-end').hidden = !isHost();
   $('#g-pause').hidden = !isHost() || !!r.paused || isPaused() || n < t.start;
@@ -1565,7 +1773,9 @@ function drawGame() {
   const html = list.map(p => {
     const role = roleOf(p.id), c = S.caught[p.id];
     let st;
-    if (isAsn()) st = c ? `Out at ${fmt(gt(c.at) - t.hunt)}` : `Still in \u00b7 ${asnCatches(p.id)} catch${asnCatches(p.id) === 1 ? '' : 'es'}`;
+    if (isKM()) st = c ? (c.how === 'wrong' ? 'Out: wrong accusation' : c.how === 'caught' ? 'Caught. They were the killer' : `Taken out at ${fmt(gt(c.at) - t.hunt)}`) : 'Still in';
+    else if (isAsn()) st = c ? `Out at ${fmt(gt(c.at) - t.hunt)}` : `Still in \u00b7 ${asnCatches(p.id)} catch${asnCatches(p.id) === 1 ? '' : 'es'}`;
+    else if (c && M.jail) st = `In jail since ${fmt(gt(c.at) - t.hunt)}`;
     else if (c) st = `Caught by ${esc(nameOf(c.by))} at ${fmt(gt(c.at) - t.hunt)}`;
     else if (role === 'r') st = (M.squads ? esc(sqName(squadOf(p.id))) + ' \u00b7 ' : '') + (p.pr === r.round && p.pt ? `Last ping ${ago(rn - p.pt)}` : 'Not pinged yet');
     else st = `${((S.players[p.id]?.claims) || []).filter(x => x.round === r.round).length} catches`;
@@ -1624,11 +1834,12 @@ function awards() {
   else if (runners.length) { const id = runners.reduce((a, b) => surv(b) > surv(a) ? b : a); out.push({ ic: 'i-clock', t: 'Longest survivor', who: id, txt: `lasted ${fmt(surv(id))}` }); }
   // most catches
   const top = Object.entries(catchesBy).sort((a, b) => b[1] - a[1])[0];
-  if (top) out.push({ ic: 'i-target', t: asn ? 'Top assassin' : 'Top hunter', who: top[0], txt: `${top[1]} catch${top[1] === 1 ? '' : 'es'}` });
+  if (M.jail) { const by = {}; for (const f of S.frees) by[f.by] = (by[f.by] || 0) + 1; const b = Object.entries(by).sort((a, b) => b[1] - a[1])[0]; if (b) out.push({ ic: 'i-jail', t: 'Jailbreaker', who: b[0], txt: `broke everyone out ${b[1] === 1 ? 'once' : b[1] + ' times'}` }); }
+  if (top && !M.jail && !M.killer) out.push({ ic: 'i-target', t: asn ? 'Top assassin' : 'Top hunter', who: top[0], txt: `${top[1]} catch${top[1] === 1 ? '' : 'es'}` });
   // checkpoints
   if (M.cps) { const by = {}; for (const c of Object.values(S.cpd)) by[c.by] = (by[c.by] || 0) + 1; const b = Object.entries(by).sort((a, b) => b[1] - a[1])[0]; if (b) out.push({ ic: 'i-flag', t: 'Checkpoint hero', who: b[0], txt: `${b[1]} checkpoint${b[1] === 1 ? '' : 's'}` }); }
   // closest call: a runner a hunter got nearest to, who still got away for at least 20 s
-  if (!asn) {
+  if (!asn && !M.killer) {
     let best = null;
     for (const rid_ of runners) {
       const tr = trackOf(rid_); if (!tr) continue;
@@ -1647,8 +1858,8 @@ function awards() {
     if (best && best.d < 75) out.push({ ic: 'i-spark', t: 'Closest call', who: best.who, txt: `a hunter got within ${mLabel(Math.max(5, Math.round(best.d / 5) * 5))} and they got away` });
   }
   // fastest catch
-  const first = Object.entries(S.caught).filter(([tid, c]) => c.by && c.by !== tid).sort((a, b) => a[1].at - b[1].at)[0];
-  if (first) out.push({ ic: 'i-bolt', t: 'Fastest catch', who: first[1].by, txt: `got ${nameOf(first[0])} ${fmt(Math.max(0, gt(first[1].at) - t.hunt))} in` });
+  const first = Object.entries(S.caught).filter(([tid, c]) => c.by && c.by !== tid && c.how !== 'wrong').sort((a, b) => a[1].at - b[1].at)[0];
+  if (first) out.push({ ic: 'i-bolt', t: M.killer ? 'First takedown' : 'Fastest catch', who: first[1].by, txt: `got ${nameOf(first[0])} ${fmt(Math.max(0, gt(first[1].at) - t.hunt))} in` });
   // marathon
   const far = trs.map(x => [x.id, trackDist(x)]).sort((a, b) => b[1] - a[1])[0];
   if (far && far[1] >= 150) out.push({ ic: 'i-loc', t: 'Marathon', who: far[0], txt: `covered ${mLabel(far[1])}` });
@@ -1730,7 +1941,7 @@ function drawOver() {
   const r = S.room, o = outcome(), t = T();
   if (S.overSfx !== r.round && o.winner && o.winner !== 'none' && now() - (o.at || 0) < 20000) {   // a win or lose sound, once
     S.overSfx = r.round;
-    const won = isAsn() ? asnWinners().includes(S.me) : (roleOf(S.me) === 'x' ? 'r' : roleOf(S.me)) === o.winner;
+    const won = mode().killer ? (isKiller(S.me) ? o.winner === 'h' : o.winner === 'r') : isAsn() ? asnWinners().includes(S.me) : (roleOf(S.me) === 'x' ? 'r' : roleOf(S.me)) === o.winner;
     sfx(won ? 'win' : 'lose'); if (won) confetti();
   }
   const runners = initialRunners(), safe = runners.filter(id => !S.caught[id]);
@@ -1752,6 +1963,25 @@ function drawOver() {
     $('#o-takeover').hidden = isHost() || (hostRec && fresh(hostRec) && !hostRec.left);
     return;
   }
+  if (isKM() && o.winner !== 'none') {
+    const ks = r.killers;
+    $('#o-title').textContent = o.winner === 'h' ? (ks.length > 1 ? 'The killers win' : 'The killer wins') : 'The innocents win';
+    $('#o-sub').textContent = `${ks.map(nameOf).join(' and ')} ${ks.length > 1 ? 'were the killers' : 'was the killer'}.` + (o.timeUp ? ' Time ran out.' : '');
+    const rows = Object.keys(r.roles || {}).filter(id => !r.kicked?.[id]).map(id => {
+      const c = S.caught[id], k = isKiller(id), n = Object.values(S.caught).filter(x => x.by === id && x.how === 'kill').length;
+      const st = k ? `Killer \u00b7 ${n} takedown${n === 1 ? '' : 's'}${c ? ' \u00b7 caught by ' + esc(nameOf(c.by)) : ''}`
+        : `Innocent \u00b7 ${!c ? 'survived' : c.how === 'wrong' ? 'out after a wrong accusation' : 'taken out' + (c.by ? ' by ' + esc(nameOf(c.by)) : '') + ' at ' + fmt(gt(c.at) - t.hunt)}`;
+      return { id, k, st, sort: k ? 2e15 : c ? c.at : 1e15 };
+    }).sort((a, b) => b.sort - a.sort);
+    const html = rows.map(x => `<li><div class="av ${x.k ? 'h' : 'r'}">${avt(x.id)}</div><div class="pinfo"><b>${esc(nameOf(x.id))}</b><span>${x.st}</span></div></li>`).join('');
+    if ($('#o-list')._h !== html) { $('#o-list').innerHTML = html; $('#o-list')._h = html; }
+    drawAwards();
+    const hostRec = S.players[r.host];
+    $('#o-again').hidden = !isHost(); $('#o-rematch').hidden = !isHost(); $('#o-wait').hidden = isHost();
+    $('#o-takeover').hidden = isHost() || (hostRec && fresh(hostRec) && !hostRec.left);
+    return;
+  }
+  if (mode().jail && o.winner !== 'none') $('#o-sub').textContent = o.winner === 'h' ? `Every runner was in jail at the same time, ${fmt(gt(o.at) - t.hunt)} into the hunt.` : `${safe.length} runner${safe.length === 1 ? ' was' : 's were'} free when time ran out.`;
   if (mode().cps && o.winner !== 'none') {
     const total = (r.settings.cps || []).length, got = Object.keys(S.cpd).length;
     $('#o-title').textContent = o.winner === 'r' ? 'The runners win' : 'The hunters win';
@@ -1776,9 +2006,10 @@ function drawOver() {
     const sq = mode().squads ? sqName(squadOf(id)) + ' \u00b7 ' : '';
     const ncp = mode().cps ? Object.values(S.cpd).filter(x => x.by === id).length : 0;
     const cpx = mode().cps ? ` \u00b7 ${ncp} checkpoint${ncp === 1 ? '' : 's'}` : '';
+    if (mode().jail) { const nb = S.frees.filter(f => f.by === id).length; return { p, sort: c ? c.at : 9e15, st: `Runner \u00b7 ${c ? 'in jail at the end' : 'free at the end'}${nb ? ` \u00b7 ${nb} jailbreak${nb === 1 ? '' : 's'}` : ''}` }; }
     return { p, sort: c ? c.at : 9e15, st: c ? `${sq}Runner${cpx} \u00b7 lasted ${fmt(gt(c.at) - t.hunt)}${c.by && c.by !== id ? ', caught by ' + esc(nameOf(c.by)) : ''}` : `${sq}Runner${cpx} \u00b7 never caught` };
   }).sort((a, b) => b.sort - a.sort);
-  const hs = Object.keys(r.roles || {}).filter(id => r.roles[id] === 'h').map(id => ({ p: S.players[id] || { id, name: 'Player' }, st: `Hunter \u00b7 ${byCatches[id] || 0} catch${byCatches[id] === 1 ? '' : 'es'}` }));
+  const hs = Object.keys(r.roles || {}).filter(id => r.roles[id] === 'h').map(id => ({ p: S.players[id] || { id, name: 'Player' }, st: (n => `Hunter \u00b7 ${n} catch${n === 1 ? '' : 'es'}`)(mode().jail ? (S.players[id]?.claims || []).filter(c => c.round === r.round).length : byCatches[id] || 0) }));
   const html = [...rows, ...hs].map(x => `<li><div class="av ${r.roles[x.p.id]}${r.roles[x.p.id] === 'r' ? tcls(x.p.id) : ''}">${avt(x.p.id, x.p.name)}</div><div class="pinfo"><b>${esc(x.p.name)}</b><span>${x.st}</span></div></li>`).join('');
   if ($('#o-list')._h !== html) { $('#o-list').innerHTML = html; $('#o-list')._h = html; }
   const hostRec = S.players[r.host];
@@ -1825,6 +2056,8 @@ function tick() {
         }
       });
     }
+    if (n >= t.start && !o && !paused) checkTraps();
+    if (n >= t.hunt && !o && !paused) checkJail(n); else S.jailHold = null;
     if (S.picking && now() > S.picking.until) S.picking = null;
   }
   render();
@@ -1851,8 +2084,11 @@ function doPing(k, first) {
     pubMe({ pk: k, pr: rd, pl, plr: rd, pt: now(), pgk: null, pfk: smoke ? k : null, p2: dbl ? p2.map(x => +x.toFixed(6)) : null, p2k: dbl ? k : null });
   }
   if (first && now() - (T().pings[k] ?? 0) > 15000) return;   // reopened the app mid-interval: no fanfare
+  if (mode().killer) { if (k === 0) { toast('Go! At every ping, everyone sees where everyone is.', 'h'); sfx('go'); say('The game is on. Watch your back.'); } else { toast('Ping! Everyone\u2019s spots updated.'); sfx('ping'); } return; }
   if (k === 0 && isAsn() && role === 'r') { toast('The hunt is on! First ping: your target is on your map.', 'h'); sfx('go'); say('The hunt is on. Your target is on your map.'); return; }
   if (k === 0) { toast(role === 'h' ? 'Go! The hunt is on.' : 'The hunters are out. First ping!', 'h'); sfx('go'); say(role === 'h' ? 'The hunt is on. Go get them.' : 'The hunters are out. First ping.'); return; }
+  const P = T().pings;
+  if (S.room.settings.mz && k > 0 && stepAt(P[k - 1]) === 0 && stepAt(P[k]) > 0 && zoneMid(P[k])) setTimeout(() => { toast('The zone is on the move! It drifts a little at every ping. The dashed line shows where it goes next.', 'h'); say('The zone is on the move.'); }, 2600);
   const frenzy = T().fs && T().pings[k] >= T().fs;
   if (isAsn() && role === 'r') { toast('Ping! Your target\u2019s location updated, and your hunter saw you.'); sfx('ping'); if (!frenzy || k % 2 === 0) say('Ping.'); return; }
   toast(role === 'r' ? 'Ping! The hunters just saw where you are.' : role === 'h' ? (M.twoWay ? 'Ping! Runners updated, and they can see you.' : 'Ping! Runner locations updated.') : 'Ping!');
@@ -1936,6 +2172,12 @@ function saveBorder() {
     pubState({ settings: { ...S.room.settings, fin: -1, fpoly } });
     closeEditor(); setTimeout(fitZone, 120); return;
   }
+  if (S.editShape === 'jail') {
+    if (!S.draft.length) return toast('Tap the map to place the jail');
+    if (outside(S.draft[0])) return toast('Put the jail inside the zone');
+    pubState({ settings: { ...S.room.settings, jail: S.draft[0].map(x => +x.toFixed(6)) } });
+    return closeEditor();
+  }
   if (S.editShape === 'cps') {
     if (!S.draft.length) return toast('Place at least one checkpoint');
     pubState({ settings: { ...S.room.settings, cps: S.draft.map(p => [+p[0].toFixed(6), +p[1].toFixed(6)]) } });
@@ -1965,6 +2207,9 @@ function startHunt(opt = {}) {
     ring = ps.map(p => p.id);
     for (let i = ring.length - 1; i > 0; i--) { const j = crypto.getRandomValues(new Uint32Array(1))[0] % (i + 1); [ring[i], ring[j]] = [ring[j], ring[i]]; }
     for (const id of ring) roles[id] = 'r';
+  } else if (mode().killer) {
+    if (ps.length < 4) return fail('Hidden killer needs at least 4 players.');
+    for (const p of ps) roles[p.id] = 'r';
   } else {
     if (!hs) return fail('Pick at least one hunter: tap a player\u2019s role to switch it.');
     if (!rs) return fail('Somebody has to run. Tap a hunter to make them a runner.');
@@ -1989,8 +2234,11 @@ function startHunt(opt = {}) {
     const bad = cps.findIndex(p => outside(p));
     if (bad >= 0) return fail(`Checkpoint ${bad + 1} is outside the zone. Move it or make the zone bigger.`);
   }
+  if (mode().jail && S.room.settings.jail && outside(S.room.settings.jail)) return fail('The jail is outside the zone. Move it or make the zone bigger.');
+  let killers = null;
+  if (mode().killer) { const ids = ps.map(p => p.id).sort(() => Math.random() - .5); killers = ids.slice(0, ps.length >= 8 ? 2 : 1); }
   err.hidden = true; err.dataset.sticky = '';
-  const go = () => pubState({ phase: 'live', roles, squad, ring, caught: {}, cpd: {}, paused: null, resumeAt: null, pz: [], startAt: now() + COUNTDOWN, settings: { ...S.room.settings, center: c } });
+  const go = () => pubState({ phase: 'live', roles, squad, ring, caught: {}, cpd: {}, paused: null, resumeAt: null, pz: [], killers, startAt: now() + COUNTDOWN, settings: { ...S.room.settings, center: c, mv: planMoves(S.room.settings, c), jail: mode().jail ? (S.room.settings.jail || c) : S.room.settings.jail } });
   const notReady = opt.rematch ? [] : ps.filter(p => p.ready !== S.room.round && p.id !== S.me);   // tapping Start counts as the host being ready
   const weak = ps.filter(p => !p.loc || p.loc.acc > 50);
   if (!notReady.length && !weak.length) return go();
@@ -2004,6 +2252,24 @@ function startHunt(opt = {}) {
 function catchFlow() {
   const my = roleOf(S.me), r = S.room;
   if (isPaused()) return toast('The hunt is paused. Catches wait until it resumes.');
+  if (isKM()) {
+    if (my === 'x') return;
+    const k = isKiller(S.me), others = Object.keys(r.roles || {}).filter(id => id !== S.me && !S.caught[id] && !r.kicked?.[id] && !(k && isKiller(id)));
+    const pick = () => { const sel = document.querySelector('input[name=pk]:checked'); if (!sel) toast('Pick someone first'); return sel?.value; };
+    return modal({
+      title: k ? 'Take someone out' : 'Accuse or report',
+      body: (k ? '<p>Only once you\u2019ve actually tagged them, ideally with nobody watching.</p>' : '<p><b>Accuse</b> whoever you think is the killer. If you\u2019re wrong, you\u2019re both out. If someone tagged you, tap <b>I was taken out</b>.</p>') +
+        `<div class="pick">${others.map(id => `<label><input type="radio" name="pk" value="${esc(id)}"><span class="av r">${avt(id)}</span>${esc(nameOf(id))}</label>`).join('')}</div>`,
+      actions: k ? [{ label: 'Cancel', cls: 'btn' }, { label: 'Take them out', cls: 'btn hunt', run: () => {
+        const id = pick(); if (!id) return false;
+        const last = Math.max(0, ...(S.players[S.me]?.claims || []).filter(c => c.round === r.round).map(c => c.at));
+        if (now() - last < MIN) { toast(`Lie low: wait ${Math.ceil((MIN - (now() - last)) / 1000)} s before your next takedown.`); return false; }
+        if (!inRange(id)) return false;
+        reportCatch(id, S.me, { how: 'kill', pos: myPos() });
+      } }] : [{ label: 'Cancel', cls: 'btn' }, { label: 'I was taken out', cls: 'btn', run: () => reportCatch(S.me, null, { how: 'kill', pos: myPos() }) },
+        { label: 'Accuse', cls: 'btn hunt', run: () => { const id = pick(); if (!id) return false; accuse(id); } }],
+    });
+  }
   if (isAsn()) {
     if (my !== 'r') return;
     const tg = targetOf(S.me);
@@ -2018,8 +2284,9 @@ function catchFlow() {
     });
   }
   if (my === 'h') {
-    const targets = initialRunners().filter(id => !S.caught[id]);
-    if (!targets.length) return toast('No runners left to catch');
+    const safe = id => mode().jail && S.freed[id] && now() - S.freed[id] < JAIL_SAFE;
+    const targets = initialRunners().filter(id => !S.caught[id] && !safe(id));
+    if (!targets.length) return toast(initialRunners().some(safe) ? 'They were just broken out of jail and are safe for a few seconds' : 'No runners left to catch');
     modal({
       title: 'Who did you catch?',
       body: `<p>Only mark a catch once you\u2019ve actually tagged them.${S.room.settings.range ? ` You need to be within ${mLabel(S.room.settings.range)}.` : ''}</p><div class="pick">${targets.map(id => { return `<label><input type="radio" name="pk" value="${esc(id)}"><span class="av r${tcls(id)}">${avt(id)}</span>${esc(nameOf(id))}${mode().squads ? ' <small>' + esc(SQUADS[squadOf(id)]) + '</small>' : ''}</label>`; }).join('')}</div>`,
@@ -2042,9 +2309,9 @@ function catchFlow() {
     });
   }
 }
-function reportCatch(target, by) {
-  const r = S.room, ev = { k: 'catch', eid: rid(10), target, by, at: now(), round: r.round };
-  if (by === S.me) { const claims = [...(S.players[S.me]?.claims || []).filter(c => c.round === r.round), { target, at: ev.at, round: r.round }]; pubMe({ claims }); }
+function reportCatch(target, by, x = {}) {
+  const r = S.room, ev = { k: 'catch', eid: rid(10), target, by, at: now(), round: r.round, how: x.how || null, pos: x.pos || null };
+  if (by === S.me) { const claims = [...(S.players[S.me]?.claims || []).filter(c => c.round === r.round), { target, at: ev.at, round: r.round, how: ev.how, pos: ev.pos }]; pubMe({ claims }); }
   queueSend(ev); pub('e', ev, false);
   onEvent(ev);
   if (!netOk()) toast('No signal right now. The catch is saved and will send as soon as you\u2019re back online.');
@@ -2097,7 +2364,7 @@ function openRematch() {
   if (!isHost()) return;
   const r = S.room, ps = rematchPlayers();
   if (ps.length < 2) return toast('Nobody else is online for a rematch');
-  if (mode().assassin) return modal({ title: 'Rematch?', body: '<p>Same rules, new secret targets. The countdown starts right away.</p>', actions: [{ label: 'Cancel', cls: 'btn' }, { label: 'Start rematch', cls: 'btn primary', run: () => rematch('same') }] });
+  if (mode().assassin || mode().killer) return modal({ title: 'Rematch?', body: `<p>Same rules, new secret ${mode().killer ? 'killer' : 'targets'}. The countdown starts right away.</p>`, actions: [{ label: 'Cancel', cls: 'btn' }, { label: 'Start rematch', cls: 'btn primary', run: () => rematch('same') }] });
   const nh = Math.max(1, Object.values(r.roles || {}).filter(x => x === 'h').length), surv = lastSurvivor();
   const opt = (v, t, d, on) => `<label><input type="radio" name="rm" value="${v}"${on ? ' checked' : ''}><span class="pinfo"><b>${t}</b><span>${d}</span></span></label>`;
   modal({
@@ -2183,7 +2450,7 @@ $('#l-players').addEventListener('click', e => {
     if (isHost()) pubState({ teams: { ...(S.room.teams || {}), [id]: team } }); else { pubMe({ team }); render(); }
     return;
   }
-  const b = e.target.closest('[data-role]'); if (b && !b.disabled && !mode().assassin && roleOf(b.dataset.role) !== b.dataset.to) setRole(b.dataset.role);
+  const b = e.target.closest('[data-role]'); if (b && !b.disabled && !mode().assassin && !mode().killer && roleOf(b.dataset.role) !== b.dataset.to) setRole(b.dataset.role);
 });
 $('#l-even').addEventListener('click', () => {
   const rs = lobbyPlayers().filter(p => roleOf(p.id) === 'r').sort(() => Math.random() - .5);
@@ -2230,6 +2497,7 @@ $('#l-lock').addEventListener('click', toggleLock);
 $('#o-rematch').addEventListener('click', openRematch);
 $('#g-pocket').addEventListener('click', () => pocket(true));
 $('#g-powers').addEventListener('click', e => { const b = e.target.closest('[data-pw]'); if (b && !b.disabled) usePower(b.dataset.pw); });
+$('#l-jailedit').addEventListener('click', () => { if (!center()) return toast('Set the zone first'); const j = S.room.settings.jail || center(); openEditor('jail', j ? [j] : []); });
 $('#l-cpedit').addEventListener('click', () => { if (!center()) return toast('Set the zone first'); openEditor('cps', S.room.settings.cps || []); });
 $('#g-me').addEventListener('click', () => { if (S.loc) map.setView([S.loc.lat, S.loc.lng], Math.max(map.getZoom(), 17)); else toast('Waiting for your location'); });
 $('#g-zone').addEventListener('click', fitZone);

@@ -629,3 +629,15 @@ body.sun #home{background:radial-gradient(120% 70% at 50% 0%,#fff1b8 0%,var(--bg
 body.sun .radar g[fill=none]{stroke:#c98a00;stroke-opacity:.9}
 body.sun .radar g[stroke="#ffffff"]{stroke:#000;stroke-opacity:.08}
 body.sun .lede,body.sun .how li,body.sun .tip,body.sun .edit-top p{color:#3a4047}
+
+/* v22: traps */
+.trap{width:26px;height:26px;border-radius:8px;background:#0f1113e6;border:2px dashed var(--h);color:var(--h);display:grid;place-items:center;position:relative}
+.trap .ico{width:16px;height:16px;fill:currentColor}
+.trap .plabel{top:28px}
+body.sun .trap{background:#fffffff0}
+
+/* v22: jail */
+.jail{width:32px;height:32px;border-radius:9px;background:#0f1113;border:2.5px solid var(--h);color:var(--h);display:grid;place-items:center;position:relative;box-shadow:0 2px 10px #0008}
+.jail .ico{width:19px;height:19px}
+.jail .plabel{top:34px}
+body.sun .jail{background:#fff}
