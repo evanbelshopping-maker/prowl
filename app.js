@@ -359,6 +359,12 @@ function recordStats() {
     };
   }
   st.games[r.round] = { at: o.at, mode: r.settings.mode, winner: o.winner, players };
+  const mine = players[S.me];
+  if (mine) {   // your own record on the Play screen
+    const rc = LS.get('prowl.rec', { h: 0, c: 0, w: 0 });
+    rc.h++; rc.w += mine.won; rc.c += Object.entries(S.caught).filter(([tid, x]) => x.by === S.me && tid !== S.me && x.how !== 'wrong').length;
+    LS.set('prowl.rec', rc);
+  }
   const keys = Object.keys(st.games).sort((a, b) => st.games[a].at - st.games[b].at);
   while (keys.length > 60) delete st.games[keys.shift()];
   LS.set(statsKey(), st);
@@ -1475,13 +1481,63 @@ function draw() {
   if (S.pocket && v === 'game') return;   // battery: the screen is black, skip the map
   drawZone(); drawPlayers(); drawCps(); drawTraps(); drawJail(); syncCompass();
 }
+/* home: front screen, play hub and settings page */
+const installed = () => !!(navigator.standalone || matchMedia('(display-mode: standalone)').matches);
+function homePage(p) {
+  if (S.page === p) return;
+  S.page = p; render();
+  setTimeout(() => { const el = $('#pg-' + p); el.scrollTop = 0; el.querySelector('h2, .t-play')?.focus({ preventScroll: true }); }, 30);
+}
 function drawHome() {
-  $('#h-emoji').innerHTML = S.emoji ? `<span class="em">${esc(S.emoji)}</span>` : esc(initials(S.name || '?'));
-  const inst = $('#h-install');
-  inst.hidden = !!(navigator.standalone || matchMedia('(display-mode: standalone)').matches);
-  const last = lastHunt();
-  $('#h-rejoin').hidden = !last;
-  if (last) $('#h-rejoin').textContent = 'Rejoin hunt ' + last;
+  const p = S.page || 'title';
+  for (const k of ['title', 'hub', 'set']) $('#pg-' + k).hidden = k !== p;
+  const emo = S.emoji ? `<span class="em">${esc(S.emoji)}</span>` : esc(initials(S.name || '?'));
+  if (p === 'title') {
+    const who = S.name ? `Playing as <b>${S.emoji ? esc(S.emoji) + ' ' : ''}${esc(S.name)}</b>` : 'Tap Play to pick your name';
+    if ($('#t-who')._h !== who) { $('#t-who').innerHTML = who; $('#t-who')._h = who; }
+  }
+  if (p === 'hub') {
+    if ($('#h-emoji')._h !== emo) { $('#h-emoji').innerHTML = emo; $('#h-emoji')._h = emo; }
+    const last = lastHunt();
+    $('#h-rejoin').hidden = !last;
+    if (last) $('#h-rejoin').textContent = 'Rejoin hunt ' + last;
+    const rc = LS.get('prowl.rec', { h: 0, c: 0, w: 0 });
+    $('#rc-h').textContent = rc.h; $('#rc-c').textContent = rc.c; $('#rc-w').textContent = rc.w;
+    const modes = Object.entries(MODES).map(([k, m]) => `<button class="mode" type="button" data-mode="${k}"><i>${ico(MODE_IC[k])}</i><b>${m.name}</b><span>${MODE_TAG[k] || ''}</span></button>`).join('');
+    if ($('#h-modes')._h !== modes) { $('#h-modes').innerHTML = modes; $('#h-modes')._h = modes; }
+    $('#h-allmodes').textContent = `See all ${Object.keys(MODES).length}`;
+  }
+  if (p === 'set') drawSetPage(emo);
+}
+const MODE_TAG = { pack: 'Caught runners join the hunters', elim: 'Caught runners are out', fog: 'Pings show a fuzzy area', duel: 'Runners see hunters too', squads: 'Runners play in teams', assassin: 'Everyone has a secret target', points: 'Race to every checkpoint', killer: 'Find the secret killer', jail: 'Break your team out of jail' };
+function drawSetPage(emo) {
+  const tg = (id, t, d, on) => `<button class="it" id="${id}" type="button" role="switch" aria-checked="${on}"><span class="tx"><b>${t}</b>${d ? `<span>${d}</span>` : ''}</span><i class="sw ${on ? 'on' : ''}"></i></button>`;
+  const html = `<div class="sgrp">You</div><div class="scard"><button class="it" id="st-me" type="button"><span class="av r embtn sm">${emo}</span><span class="tx"><b>${esc(S.name || 'No name yet')}</b><span>Name and map pin emoji</span></span><span class="ch">Edit \u203a</span></button></div>
+    <div class="sgrp">Sound</div><div class="scard">${tg('st-sound', 'Sound effects', 'Pings, catches and the countdown', soundOn())}${tg('st-voice', 'Voice announcements', 'Reads pings, warnings and catches out loud', voiceOn())}</div>
+    <div class="sgrp">Display</div><div class="scard">${tg('st-sun', 'Sunlight mode', 'A light, high-contrast look for bright sun', sunOn())}${tg('st-big', 'Larger text', 'Prowl also follows your iPhone\u2019s text size', bigOn())}
+      <div class="it"><span class="tx"><b>Distances</b></span><span class="segs2" role="group" aria-label="Distances"><button type="button" id="st-ft" class="${unitsFt() ? 'on' : ''}" aria-pressed="${unitsFt()}">Feet</button><button type="button" id="st-m" class="${unitsFt() ? '' : 'on'}" aria-pressed="${!unitsFt()}">Meters</button></span></div></div>
+    <div class="sgrp">Help</div><div class="scard"><button class="it" id="st-how" type="button"><span class="tx"><b>How to play</b></span><span class="ch">\u203a</span></button>${installed() ? '' : '<button class="it" id="st-install" type="button"><span class="tx"><b>Install Prowl on your phone</b></span><span class="ch">\u203a</span></button>'}</div>
+    <p class="fine setfoot">These settings only change things on your phone.</p>`;
+  if ($('#set-body')._h !== html) { $('#set-body').innerHTML = html; $('#set-body')._h = html; }
+}
+function showGuide() { modal({ title: 'How to play', body: `<div class="how">${$('#tpl-how').innerHTML}</div>`, actions: [{ label: 'Got it', cls: 'btn primary' }] }); }
+function showInstall() {
+  modal({ title: 'Install Prowl', body: '<p>Prowl works best from your Home Screen, like a normal app.</p><ol class="steps2"><li>Open this page in <b>Safari</b>.</li><li>Tap the <b>Share</b> button (the square with an arrow).</li><li>Scroll down and tap <b>Add to Home Screen</b>.</li><li>Open Prowl from its new icon.</li></ol><p class="mut">On Android, use the browser menu and tap <b>Install app</b> or <b>Add to Home screen</b>.</p>', actions: [{ label: 'Got it', cls: 'btn primary' }] });
+}
+function editMe() {
+  modal({
+    title: 'Your player', body: `<p class="mut">Your name and emoji show on the map and in the player list.</p><div class="namerow"><button type="button" id="m-emo" class="av r embtn">${S.emoji ? `<span class="em">${esc(S.emoji)}</span>` : esc(initials(S.name || '?'))}</button><input id="m-name" maxlength="18" placeholder="Type your name" value="${esc(S.name)}" autocomplete="nickname"></div>`,
+    actions: [{ label: 'Cancel', cls: 'btn' }, { label: 'Save', cls: 'btn primary', run: () => { const v = $('#m-name').value.trim().slice(0, 18); if (!v) { toast('Type a name first'); return false; } S.name = v; LS.set('prowl.name', v); $('#h-name').value = v; render(); } }],
+  });
+  $('#m-emo').onclick = () => { const v = $('#m-name').value.trim().slice(0, 18); if (v) { S.name = v; LS.set('prowl.name', v); $('#h-name').value = v; } pickEmoji(); };
+  setTimeout(() => $('#m-name')?.focus(), 250);
+}
+function modeInfo(k) {
+  const m = MODES[k];
+  modal({ title: m.name, body: `<div class="minfo"><span class="mi">${ico(MODE_IC[k])}</span><p>${U(m.desc)}</p></div><p class="mut">The host picks the mode in the lobby: Match settings \u203a Game mode.</p>`, actions: [{ label: 'Create a hunt', cls: 'btn', run: () => { closeModal(); $('#h-create').click(); } }, { label: 'Got it', cls: 'btn primary' }] });
+}
+function allModes() {
+  modal({ title: 'Game modes', body: `<div class="mlist">${Object.entries(MODES).map(([k, m]) => `<div class="mdc"><span class="mi">${ico(MODE_IC[k])}</span><span class="tx"><b>${m.name}</b><span>${U(m.desc)}</span></span></div>`).join('')}</div>`, actions: [{ label: 'Close', cls: 'btn primary' }] });
 }
 function playerRow(p, extra) {
   const role = roleOf(p.id);
@@ -2405,6 +2461,26 @@ function takeOver() { pubState({ host: S.me }); toast('You\u2019re the host now'
 $('#h-name').value = S.name;
 $('#h-name').addEventListener('input', e => { S.name = e.target.value.trim().slice(0, 18); LS.set('prowl.name', S.name); drawHome(); });
 $('#h-emoji').addEventListener('click', pickEmoji);
+$('#t-play').addEventListener('click', () => homePage('hub'));
+$('#t-set').addEventListener('click', () => homePage('set'));
+$('#hub-back').addEventListener('click', () => homePage('title'));
+$('#set-back').addEventListener('click', () => homePage('title'));
+$('#h-guide').addEventListener('click', showGuide);
+$('#h-allmodes').addEventListener('click', allModes);
+$('#h-modes').addEventListener('click', e => { const b = e.target.closest('[data-mode]'); if (b) modeInfo(b.dataset.mode); });
+$('#set-body').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.id === 'st-me') return editMe();
+  if (b.id === 'st-how') return showGuide();
+  if (b.id === 'st-install') return showInstall();
+  if (b.id === 'st-sound') setSound(!soundOn());
+  else if (b.id === 'st-voice') setVoice(!voiceOn());
+  else if (b.id === 'st-sun') setSun(!sunOn());
+  else if (b.id === 'st-big') setBig(!bigOn());
+  else if (b.id === 'st-ft') setUnits('ft');
+  else if (b.id === 'st-m') setUnits('m');
+  render();
+});
 function needName() {
   if (S.name) return false;
   const e = $('#h-err'); e.hidden = false; e.textContent = 'Add your name first so your crew knows who you are.'; $('#h-name').focus(); return true;
@@ -2515,6 +2591,7 @@ function boot() {
   if (code) {
     if (S.name && LS.get('prowl.id.' + code)) { enter(code, false); return; }   // coming back to a hunt
     $('#h-code').value = code;
+    S.page = 'hub';
     if (S.code) leave();
     render();
     setTimeout(() => (S.name ? $('#h-join') : $('#h-name')).focus(), 300);
